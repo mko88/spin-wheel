@@ -715,6 +715,8 @@ export component AppWindow inherits Window {
     callback restore-text();
     callback is-active() -> bool;
     callback resized();
+    // The buttons under the mouse go away.
+    callback buttons-hidden();
     callback swatch-clicked(int);
     callback choose-color();
     callback choose-font();
@@ -864,6 +866,9 @@ export component AppWindow inherits Window {
     function toggle-full-screen() {
         root.focus-main();
         root.full-screen = !root.full-screen;
+        if root.full-screen {
+            root.buttons-hidden();
+        }
     }
 
     // Keys only work while something has the focus.

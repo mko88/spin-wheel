@@ -77,6 +77,9 @@ Fireworks and lightning rely on femtovg adding premultiplied colour with low
 alpha. After an upgrade of Slint or femtovg, recheck the blending and have the
 user look at them.
 
+`i-slint-core` is pinned to the exact version of `slint` in
+`crates/gui/Cargo.toml`. Update both together.
+
 ## Dev container only
 
 The Windows host has no Rust toolchain and must not get one. Every cargo,

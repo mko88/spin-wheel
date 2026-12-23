@@ -812,6 +812,17 @@ fn create(
         a.opened_name.take();
         a.refresh();
     });
+    let weak = window.as_weak();
+    window.on_buttons_hidden(move || {
+        let weak = weak.clone();
+        // Closes an open tooltip. Not while the key is still being handled.
+        slint::Timer::single_shot(Duration::ZERO, move || {
+            if let Some(window) = weak.upgrade() {
+                let left = slint::platform::WindowEvent::PointerExited;
+                window.window().dispatch_event(left);
+            }
+        });
+    });
     let a = app.clone();
     window.on_resized(move || a.refresh());
     let a = app.clone();
@@ -2613,6 +2624,54 @@ mod tests {
                     opacity,
                 )
             }),
+        }
+    }
+
+    #[test]
+    fn an_open_tooltip_grows_with_its_text() {
+        let name = &long_names()[2];
+        let (window, app) = open_with_names(&[name, "b"], FONTS[0]);
+        resize(&window, (680.0, 520.0));
+        window.invoke_remove_item(0);
+        window.invoke_undo();
+        settle();
+        point_at(&window, &button(&window, "Redo"));
+        press_with(&window, &[Key::Control], "y");
+        assert_eq!(item_names(&app).len(), 1);
+        assert_eq!(tooltip(&window).unwrap().0, "Redo (Ctrl+Y)");
+        press_with(&window, &[Key::Control], "z");
+        let (text, place) = tooltip(&window).unwrap();
+        assert!(
+            text.contains(name) && place.bottom - place.top > 60.0,
+            "{place:?}"
+        );
+        assert!(place.bottom <= 520.0, "{place:?}");
+    }
+
+    #[test]
+    fn no_tooltip_over_the_fullscreen_wheel() {
+        // Open already, or about to open.
+        for open_already in [true, false] {
+            let (window, _app) = open();
+            let undo = button(&window, "Undo");
+            if open_already {
+                point_at(&window, &undo);
+                assert!(tooltip(&window).is_some());
+            } else {
+                let at = bounds(&undo);
+                mouse(&window, "move", (at.left + 24.0, at.top + 10.0));
+                settle();
+            }
+            press(&window, Key::F11);
+            settle();
+            assert!(tooltip(&window).is_none(), "{open_already}");
+            wait(600);
+            settle();
+            assert!(tooltip(&window).is_none(), "{open_already}");
+            press(&window, Key::F11);
+            settle();
+            point_at(&window, &button(&window, "Undo"));
+            assert!(tooltip(&window).is_some());
         }
     }
 

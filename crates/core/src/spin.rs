@@ -463,7 +463,7 @@ mod tests {
     fn a_higher_slowdown_is_never_shorter() {
         for count in COUNTS {
             let items = weighted(&vec![1.0; count]);
-            for (seconds, speed) in [(2, 1), (2, 10), (3, 5), (5, 1), (5, 7), (20, 10)] {
+            for (seconds, speed) in [(2, 1), (2, 10), (3, 5), (4, 7), (5, 1), (5, 7), (20, 10)] {
                 for seed in 0..30 {
                     let plans: Vec<SpinPlan> = (1..=10)
                         .map(|slowdown| SpinLook {
@@ -476,19 +476,54 @@ mod tests {
                     let lengths: Vec<f64> = plans.iter().map(|p| p.slowing.length).collect();
                     let whole = plans[0].duration;
                     assert!(plans.iter().all(|p| p.duration == whole));
-                    let long = whole >= Duration::from_secs(5);
                     assert!(
                         lengths.is_sorted_by(|a, b| *b > a - 1e-9),
                         "{count} {seconds} {speed} {lengths:?}"
                     );
-                    // Little is left to choose in short, slow spins.
-                    if long {
-                        assert!(lengths[9] > lengths[0] * 1.3, "{count} {speed} {lengths:?}");
-                    }
-                    if long && speed >= 7 {
-                        assert!(lengths[9] > lengths[0] * 2.0, "{count} {speed} {lengths:?}");
-                    }
+                    // Below 3 s, or 5 s at a low speed, a single spin may leave no choice.
+                    let least = match whole.as_secs() {
+                        0..3 => 1.0,
+                        3 if speed >= 7 => 1.4,
+                        4 if speed >= 7 && count <= 16 => 1.9,
+                        4 if speed >= 7 => 1.4,
+                        3..5 => 1.0,
+                        _ if speed >= 7 => 2.0,
+                        _ => 1.3,
+                    };
+                    assert!(
+                        lengths[9] > lengths[0] * least - 1e-9,
+                        "{count} {speed} {whole:?} {lengths:?}"
+                    );
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn high_slowdowns_differ_in_spins_under_five_seconds() {
+        for (seconds, speed) in [(4, 7), (5, 7), (5, 10)] {
+            for count in COUNTS {
+                let items = weighted(&vec![1.0; count]);
+                // Average part of the spin spent slowing down.
+                let share = |slowdown| {
+                    let look = SpinLook {
+                        seconds: SpinSeconds::new(seconds).unwrap(),
+                        speed: SpinSpeed::new(speed).unwrap(),
+                        slowdown: Slowdown::new(slowdown).unwrap(),
+                    };
+                    let shares: Vec<f64> = (0..200)
+                        .map(|seed| plan_spin(&items, 0.0, look, seed).unwrap())
+                        .filter(|plan| plan.duration < Duration::from_secs(5))
+                        .map(|plan| plan.slowing.length / plan.duration.as_secs_f64())
+                        .collect();
+                    assert!(shares.len() > 50);
+                    shares.iter().sum::<f64>() / shares.len() as f64
+                };
+                let shares: Vec<f64> = (6..=10).map(share).collect();
+                assert!(
+                    shares.windows(2).all(|s| s[1] > s[0] + 0.03) && shares[4] > 0.79,
+                    "{seconds} {speed} {count} {shares:?}"
+                );
             }
         }
     }
