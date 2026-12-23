@@ -9,3 +9,4 @@
 - Multiple saved wheels
 - Winner history
 - Autosave (atomic writes)
+- Custom exe and window icon

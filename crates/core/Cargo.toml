@@ -1,0 +1,10 @@
+[package]
+name = "spin-wheel-core"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+fastrand = { version = "2.5.0", default-features = false }

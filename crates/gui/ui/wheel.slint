@@ -1,0 +1,175 @@
+import { Palette } from "std-widgets.slint";
+
+export struct SliceView {
+    // SVG path in a 200x200 viewbox centred on the origin.
+    path: string,
+    // Degrees.
+    mid: float,
+    sweep: float,
+    label: string,
+    fill: color,
+    ink: color,
+}
+
+component SliceShape inherits Path {
+    viewbox-x: -100;
+    viewbox-y: -100;
+    viewbox-width: 200;
+    viewbox-height: 200;
+    stroke-line-join: round;
+}
+
+component SliceLabel {
+    in property <SliceView> slice;
+    in property <length> radius;
+    in property <length> hub-radius;
+
+    private property <length> arc: root.slice.sweep * 0.0174533 * root.radius;
+    private property <length> size: clamp(root.arc * 0.35, 9px, 20px);
+    // Distance from the centre where the slice is as wide as the text is high.
+    private property <length> inner: max(root.hub-radius + 10px, min(root.radius * 0.7, root.radius * 1.25 * (root.size / root.arc)));
+
+    if root.arc >= 12px: Text {
+        x: root.radius + root.inner;
+        width: root.radius * 0.94 - root.inner;
+        text: root.slice.label;
+        color: root.slice.ink;
+        font-size: root.size;
+        font-weight: 600;
+        horizontal-alignment: right;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+}
+
+export component Wheel {
+    in property <[SliceView]> slices;
+    in property <angle> rotation;
+    in property <bool> spinning;
+    in property <bool> can-spin;
+    in property <string> winner-path;
+    callback spin();
+
+    private property <length> disc-size: max(0px, min(self.width, self.height) - 48px);
+    private property <length> radius: root.disc-size / 2;
+    private property <length> hub-size: max(56px, root.disc-size * 0.18);
+    private property <color> frame: Palette.color-scheme == ColorScheme.dark ? #e6e8ee : #2b2f3a;
+    private property <color> frame-ink: Palette.color-scheme == ColorScheme.dark ? #1c1e25 : #ffffff;
+
+    min-width: 300px;
+    min-height: 300px;
+    horizontal-stretch: 1;
+    vertical-stretch: 1;
+
+    accessible-role: button;
+    accessible-label: "Spin the wheel";
+    accessible-enabled: root.can-spin;
+    accessible-action-default => {
+        root.spin();
+    }
+
+    Rectangle {
+        x: (root.width - self.width) / 2;
+        y: (root.height - self.height) / 2;
+        width: root.disc-size;
+        height: self.width;
+        border-radius: root.radius;
+        background: Palette.alternate-background;
+        drop-shadow-blur: 18px;
+        drop-shadow-offset-y: 4px;
+        drop-shadow-color: #00000050;
+    }
+
+    Rectangle {
+        x: (root.width - self.width) / 2;
+        y: (root.height - self.height) / 2;
+        width: root.disc-size;
+        height: self.width;
+        transform-rotation: root.rotation;
+
+        for slice in root.slices: SliceShape {
+            width: root.disc-size;
+            height: root.disc-size;
+            commands: slice.path;
+            fill: slice.fill;
+            stroke: #ffffff;
+            stroke-width: root.slices.length < 2 ? 0px : min(1.5px, slice.sweep * 0.0174533 * root.radius * 0.08);
+        }
+        for slice in root.slices: SliceLabel {
+            width: root.disc-size;
+            height: root.disc-size;
+            transform-rotation: slice.mid * 1deg;
+            slice: slice;
+            radius: root.radius;
+            hub-radius: root.hub-size / 2;
+        }
+        if root.winner-path != "": SliceShape {
+            width: root.disc-size;
+            height: root.disc-size;
+            commands: root.winner-path;
+            stroke: root.frame;
+            stroke-width: 5px;
+        }
+    }
+
+    // Rim
+    Rectangle {
+        x: (root.width - self.width) / 2;
+        y: (root.height - self.height) / 2;
+        width: root.disc-size + 8px;
+        height: self.width;
+        border-radius: self.width / 2;
+        border-width: 6px;
+        border-color: root.frame;
+    }
+
+    // Pointer
+    Path {
+        x: root.width / 2 + root.radius - 16px;
+        y: (root.height - self.height) / 2;
+        width: 38px;
+        height: 34px;
+        viewbox-width: 38;
+        viewbox-height: 34;
+        commands: "M 2 17 L 36 2 L 36 32 Z";
+        fill: root.frame;
+        stroke: Palette.background;
+        stroke-width: 2px;
+        stroke-line-join: round;
+    }
+
+    // Hub
+    Rectangle {
+        x: (root.width - self.width) / 2;
+        y: (root.height - self.height) / 2;
+        width: root.hub-size;
+        height: self.width;
+        border-radius: self.width / 2;
+        background: root.frame;
+        border-width: 3px;
+        border-color: root.frame-ink;
+        Text {
+            text: "SPIN";
+            color: root.frame-ink;
+            opacity: root.can-spin ? 1 : 0.45;
+            font-size: root.hub-size * 0.24;
+            font-weight: 700;
+        }
+    }
+
+    touch := TouchArea {
+        private property <float> dx: (self.pressed-x - self.width / 2) / 1px;
+        private property <float> dy: (self.pressed-y - self.height / 2) / 1px;
+        x: (root.width - self.width) / 2;
+        y: (root.height - self.height) / 2;
+        width: root.disc-size;
+        height: root.disc-size;
+        enabled: root.can-spin;
+        mouse-cursor: root.can-spin ? pointer : default;
+        clicked => {
+            if self.dx * self.dx + self.dy * self.dy <= (root.radius / 1px) * (root.radius / 1px) {
+                root.spin();
+            }
+        }
+    }
+}

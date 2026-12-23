@@ -1,0 +1,298 @@
+import { AboutSlint, Button, HorizontalBox, LineEdit, ListView, VerticalBox, Palette } from "std-widgets.slint";
+import { Wheel, SliceView } from "wheel.slint";
+
+export { SliceView }
+
+export struct ItemView {
+    name: string,
+    fill: color,
+}
+
+component AboutDialog inherits PopupWindow {
+    in property <string> version;
+    width: 420px;
+    close-policy: close-on-click-outside;
+    Rectangle {
+        background: Palette.background;
+        border-radius: 8px;
+        border-width: 1px;
+        border-color: Palette.border;
+        drop-shadow-blur: 12px;
+        drop-shadow-color: #00000040;
+        VerticalBox {
+            Text {
+                text: "Spin Wheel";
+                font-size: 16px;
+                font-weight: 600;
+                color: Palette.foreground;
+            }
+            Text {
+                text: "Version " + root.version;
+                color: Palette.foreground;
+            }
+            Text {
+                text: "Licensed components: Slint under the Slint Royalty-free Desktop, Mobile, and Web Applications License 2.0.";
+                wrap: word-wrap;
+                color: Palette.foreground;
+            }
+            AboutSlint {
+                min-height: 150px;
+            }
+            HorizontalBox {
+                alignment: end;
+                Button {
+                    text: "Close";
+                    clicked => {
+                        root.close();
+                    }
+                }
+            }
+        }
+    }
+}
+
+component ResultBar {
+    in property <bool> has-winner;
+    in property <bool> spinning;
+    in property <bool> can-spin;
+    in property <string> name;
+    in property <color> fill;
+    in property <color> ink;
+
+    height: 64px;
+
+    if !root.has-winner: Text {
+        width: parent.width;
+        text: root.spinning ? "Spinning…" : root.can-spin ? "Click the wheel or press Space to spin" : "Add an item to spin the wheel";
+        color: Palette.foreground;
+        opacity: 0.75;
+        font-size: 16px;
+        horizontal-alignment: center;
+        overflow: elide;
+    }
+    if root.has-winner: Rectangle {
+        width: min(root.width, content.preferred-width);
+        background: root.fill;
+        border-radius: 12px;
+        content := VerticalLayout {
+            padding: 8px;
+            padding-left: 28px;
+            padding-right: 28px;
+            alignment: center;
+            Text {
+                text: "Winner";
+                color: root.ink;
+                font-size: 12px;
+                horizontal-alignment: center;
+            }
+            Text {
+                text: root.name;
+                color: root.ink;
+                font-size: 24px;
+                font-weight: 700;
+                horizontal-alignment: center;
+                overflow: elide;
+                accessible-label: "Winner: " + root.name;
+            }
+        }
+    }
+}
+
+component ItemRow {
+    in property <string> name;
+    in property <color> fill;
+    in property <bool> enabled;
+    callback remove();
+
+    HorizontalLayout {
+        padding-left: 4px;
+        padding-right: 16px;
+        spacing: 10px;
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 16px;
+                height: 16px;
+                border-radius: 4px;
+                background: root.fill;
+            }
+        }
+        Text {
+            text: root.name;
+            color: Palette.foreground;
+            font-size: 14px;
+            vertical-alignment: center;
+            overflow: elide;
+            min-width: 0px;
+            horizontal-stretch: 1;
+        }
+        VerticalLayout {
+            alignment: center;
+            Button {
+                text: "×";
+                enabled: root.enabled;
+                accessible-label: "Remove " + root.name;
+                clicked => {
+                    root.remove();
+                }
+            }
+        }
+    }
+}
+
+export component AppWindow inherits Window {
+    in property <string> version;
+    in property <[ItemView]> items;
+    in property <[SliceView]> slices;
+    in property <float> rest-angle;
+    in property <bool> spinning;
+    in property <bool> can-spin;
+    in property <bool> can-edit: true;
+    in property <bool> has-winner;
+    in property <string> winner-name;
+    in property <color> winner-fill;
+    in property <color> winner-ink;
+    in property <string> winner-path;
+
+    pure callback frame-angle(duration) -> float;
+    callback spin();
+    callback add-item(string) -> bool;
+    callback remove-item(int);
+
+    private property <length> row-height: 40px;
+
+    function start-spin() {
+        if root.can-spin {
+            scope.focus();
+            root.spin();
+        }
+    }
+
+    function add() {
+        if root.add-item(name-edit.text) {
+            name-edit.text = "";
+            list.content-y = min(0px, list.visible-height - root.items.length * root.row-height);
+        }
+        name-edit.focus();
+    }
+
+    title: "Spin Wheel";
+    preferred-width: 960px;
+    preferred-height: 680px;
+    min-width: 660px;
+    min-height: 460px;
+    forward-focus: scope;
+
+    MenuBar {
+        Menu {
+            title: "File";
+            MenuItem {
+                title: "Quit";
+                activated => {
+                    root.hide();
+                }
+            }
+        }
+        Menu {
+            title: "Help";
+            MenuItem {
+                title: "About";
+                activated => {
+                    about.show();
+                }
+            }
+        }
+    }
+
+    about := AboutDialog {
+        x: (root.width - self.width) / 2;
+        y: 40px;
+        version: root.version;
+    }
+
+    scope := FocusScope {
+        key-pressed(event) => {
+            if event.text == Key.Space {
+                if !event.repeat {
+                    root.start-spin();
+                }
+                return accept;
+            }
+            return reject;
+        }
+
+        HorizontalLayout {
+            padding: 20px;
+            spacing: 20px;
+
+            VerticalLayout {
+                spacing: 12px;
+                horizontal-stretch: 1;
+                Wheel {
+                    slices: root.slices;
+                    rotation: (root.spinning ? root.frame-angle(animation-tick()) : root.rest-angle) * 1deg;
+                    spinning: root.spinning;
+                    can-spin: root.can-spin;
+                    winner-path: root.has-winner ? root.winner-path : "";
+                    spin => {
+                        root.start-spin();
+                    }
+                }
+                ResultBar {
+                    has-winner: root.has-winner;
+                    spinning: root.spinning;
+                    can-spin: root.can-spin;
+                    name: root.winner-name;
+                    fill: root.winner-fill;
+                    ink: root.winner-ink;
+                }
+            }
+
+            Rectangle {
+                width: 300px;
+                background: Palette.alternate-background;
+                border-radius: 8px;
+                VerticalLayout {
+                    padding: 16px;
+                    spacing: 12px;
+                    Text {
+                        text: "Items (" + root.items.length + ")";
+                        color: Palette.foreground;
+                        font-size: 16px;
+                        font-weight: 600;
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        name-edit := LineEdit {
+                            placeholder-text: "New item";
+                            enabled: root.can-edit;
+                            accepted => {
+                                root.add();
+                            }
+                        }
+                        Button {
+                            text: "Add";
+                            enabled: root.can-edit && name-edit.text != "";
+                            clicked => {
+                                root.add();
+                            }
+                        }
+                    }
+                    list := ListView {
+                        vertical-stretch: 1;
+                        for item[index] in root.items: ItemRow {
+                            height: root.row-height;
+                            name: item.name;
+                            fill: item.fill;
+                            enabled: root.can-edit;
+                            remove => {
+                                scope.focus();
+                                root.remove-item(index);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

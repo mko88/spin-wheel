@@ -1,0 +1,15 @@
+[package]
+name = "spin-wheel"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+spin-wheel-core = { path = "../core" }
+fastrand = "2.5.0"
+slint = { version = "1.19.1", default-features = false, features = ["std", "compat-1-18", "backend-winit", "renderer-femtovg", "renderer-software", "accessibility"] }
+
+[build-dependencies]
+slint-build = "1.19.1"
