@@ -4013,6 +4013,7 @@ dependencies = [
  "slint",
  "slint-build",
  "spin-wheel-core",
+ "tempfile",
  "vtable",
  "windows 0.101.0",
 ]
@@ -4022,6 +4023,7 @@ name = "spin-wheel-core"
 version = "0.0.0"
 dependencies = [
  "fastrand",
+ "serde_json",
 ]
 
 [[package]]

@@ -36,4 +36,6 @@ pub use geometry::Slice;
 pub use item::{Font, Item, MAX_WEIGHT, MIN_WEIGHT, is_valid_name};
 pub use spin::SPIN_DURATION;
 pub use view::{RESIZE_DURATION, ShownSlice, WheelView};
-pub use wheel::{AddError, AfterWin, REMOVAL_DELAY, SpinState, SpinWheel, WinnerStatus};
+pub use wheel::{
+    AddError, AfterWin, LoadError, Loaded, REMOVAL_DELAY, SpinState, SpinWheel, WinnerStatus,
+};

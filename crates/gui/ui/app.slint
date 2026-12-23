@@ -105,6 +105,48 @@ component HistoryButton {
     }
 }
 
+// Lies over the top of the wheel.
+component Message {
+    in property <string> text;
+    callback close();
+    callback focused(bool);
+
+    height: content.preferred-height;
+
+    Rectangle {
+        background: Palette.alternate-background;
+        border-radius: 8px;
+        border-width: 1px;
+        border-color: Palette.border;
+        drop-shadow-blur: 12px;
+        drop-shadow-color: #00000040;
+
+        content := HorizontalLayout {
+            padding: 12px;
+            spacing: 12px;
+            Text {
+                horizontal-stretch: 1;
+                text: root.text;
+                color: Palette.foreground;
+                font-size: 13px;
+                wrap: word-wrap;
+                vertical-alignment: center;
+            }
+            Button {
+                cross-axis-self-alignment: center;
+                text: "Close";
+                accessible-label: "Close message";
+                changed has-focus => {
+                    root.focused(self.has-focus);
+                }
+                clicked => {
+                    root.close();
+                }
+            }
+        }
+    }
+}
+
 // Lies over the bottom of the wheel.
 component ResultBar {
     in property <ResultKind> result;
@@ -404,6 +446,11 @@ export component AppWindow inherits Window {
     in property <bool> styled-by-user;
     in property <string> styled-font;
     in property <string> winner-path;
+    // About the saved wheel, empty for none.
+    in-out property <string> notice;
+    // Empty while saving works.
+    out property <string> save-error;
+    out property <bool> message-focused;
 
     pure callback frame-angle(duration) -> float;
     pure callback frame-slice(int, duration) -> SliceView;
@@ -475,6 +522,25 @@ export component AppWindow inherits Window {
     function focus-main() {
         root.focused-row = -1;
         scope.focus();
+    }
+
+    public function show-save-error(error: string) {
+        if error == "" && root.save-error != "" && root.message-focused {
+            root.message-focused = false;
+            root.focus-main();
+        }
+        root.save-error = error;
+    }
+
+    // The one shown: a failed save goes first.
+    public function close-message() {
+        root.message-focused = false;
+        root.focus-main();
+        if root.save-error != "" {
+            root.save-error = "";
+        } else {
+            root.notice = "";
+        }
     }
 
     public function show-settings() {
@@ -665,6 +731,20 @@ export component AppWindow inherits Window {
                     dismiss => {
                         root.focus-main();
                         root.dismiss();
+                    }
+                }
+
+                if root.save-error != "" || root.notice != "": Message {
+                    x: (parent.width - self.width) / 2;
+                    // Below the corner buttons.
+                    y: root.full-screen ? 88px : 0px;
+                    width: min(parent.width, 560px);
+                    text: root.save-error != "" ? root.save-error : root.notice;
+                    focused(yes) => {
+                        root.message-focused = yes;
+                    }
+                    close => {
+                        root.close-message();
                     }
                 }
             }

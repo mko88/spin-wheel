@@ -8,7 +8,7 @@ pub fn report(error: &slint::PlatformError) {
 }
 
 #[cfg(windows)]
-fn show(message: &str) {
+pub fn show(message: &str) {
     use windows::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW};
     use windows::core::{PCWSTR, w};
 
@@ -29,6 +29,6 @@ fn show(message: &str) {
 }
 
 #[cfg(not(windows))]
-fn show(message: &str) {
+pub fn show(message: &str) {
     eprintln!("{message}");
 }

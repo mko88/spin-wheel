@@ -3,8 +3,10 @@
 mod dialogs;
 mod path;
 mod startup_error;
+mod store;
 
 use std::cell::{Cell, RefCell};
+use std::io;
 use std::process::ExitCode;
 use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant};
@@ -14,6 +16,8 @@ use spin_wheel_core::{
     AfterWin, Amount, Color, Font, Item, PALETTE, ShownSlice, SpinState, SpinWheel, Stage,
     WheelView, WinEffect, WinLook, WinnerStatus, is_valid_name,
 };
+
+use store::{Saver, Start};
 
 slint::include_modules!();
 
@@ -49,6 +53,8 @@ const COLOR_NAMES: [&str; PALETTE.len()] = [
     "Yellow",
     "Teal",
 ];
+/// Changes closer together than this are saved once.
+const SAVE_DELAY: Duration = Duration::from_millis(500);
 const SAMPLES: [&str; 8] = [
     "Pizza", "Sushi", "Tacos", "Ramen", "Burgers", "Curry", "Salad", "Pasta",
 ];
@@ -66,6 +72,11 @@ struct App {
     styled: Cell<Option<u64>>,
     /// Id of the item a native dialog is open for.
     dialog: Cell<Option<u64>>,
+    /// `None` when changes are not saved.
+    saver: RefCell<Option<Saver>>,
+    save_timer: Timer,
+    /// Text for the file as of the last change.
+    text: RefCell<String>,
     window: slint::Weak<AppWindow>,
 }
 
@@ -83,7 +94,57 @@ impl App {
     fn act<T>(self: &Rc<Self>, input: impl FnOnce(&mut SpinWheel, Duration) -> T) -> T {
         let result = input(&mut self.wheel.borrow_mut(), self.now());
         self.refresh();
+        self.note_change();
         result
+    }
+
+    /// Saves soon if there is something new.
+    fn note_change(self: &Rc<Self>) {
+        if self.saver.borrow().is_none() {
+            return;
+        }
+        let text = self.wheel.borrow().to_json();
+        if *self.text.borrow() != text {
+            self.text.replace(text);
+            self.save_soon();
+        }
+    }
+
+    fn save_soon(self: &Rc<Self>) {
+        let app = Rc::downgrade(self);
+        self.save_timer
+            .start(TimerMode::SingleShot, SAVE_DELAY, move || {
+                if let Some(app) = app.upgrade() {
+                    app.save();
+                }
+            });
+    }
+
+    fn save(&self) {
+        if let Some(saver) = &*self.saver.borrow() {
+            saver.save(self.text.borrow().clone());
+        }
+    }
+
+    /// Shows whether the last save worked.
+    fn show_save_result(&self) {
+        let result = self.saver.borrow().as_ref().and_then(Saver::result);
+        if let (Some(result), Some(window)) = (result, self.window.upgrade()) {
+            window.invoke_show_save_error(match result {
+                Ok(()) => SharedString::new(),
+                Err(e) => slint::format!(
+                    "Your changes could not be saved ({e}). The next change tries again."
+                ),
+            });
+        }
+    }
+
+    /// Saves what is not saved yet and stops saving.
+    fn close(&self) -> io::Result<()> {
+        self.save_timer.stop();
+        self.save();
+        let saver = self.saver.take();
+        saver.and_then(Saver::finish).unwrap_or(Ok(()))
     }
 
     fn refresh(self: &Rc<Self>) {
@@ -319,15 +380,38 @@ fn main() -> ExitCode {
 }
 
 fn run() -> Result<(), slint::PlatformError> {
-    let (window, _app) = create(Instant::now())?;
-    window.run()
+    let (window, app) = create(Instant::now(), store::load(store::folder()))?;
+    let result = window.run();
+    if let Err(e) = app.close() {
+        startup_error::show(&format!("Your last changes could not be saved.\n\n{e}"));
+    }
+    result
 }
 
-fn create(clock: Instant) -> Result<(AppWindow, Rc<App>), slint::PlatformError> {
+fn create(clock: Instant, start: Start) -> Result<(AppWindow, Rc<App>), slint::PlatformError> {
     let window = AppWindow::new()?;
     window.set_version(VERSION.into());
 
-    let wheel = SpinWheel::with_names(SAMPLES);
+    let mut notice = start.notice;
+    let changed = start.changed;
+    let wheel = start
+        .wheel
+        .unwrap_or_else(|| SpinWheel::with_names(SAMPLES));
+    let text = wheel.to_json();
+    let saver = start.path.and_then(|path| {
+        let current = (!changed).then(|| text.clone());
+        let saver = Saver::start(path, current, || {
+            let _ = slint::invoke_from_event_loop(|| {
+                if let Some(app) = APP.with_borrow(Weak::upgrade) {
+                    app.show_save_result();
+                }
+            });
+        });
+        saver
+            .inspect_err(|e| notice = format!("Changes will not be saved ({e})."))
+            .ok()
+    });
+    window.set_notice(notice.into());
     let app = Rc::new(App {
         view: RefCell::new(WheelView::new(&wheel, Duration::ZERO)),
         wheel: RefCell::new(wheel),
@@ -337,6 +421,9 @@ fn create(clock: Instant) -> Result<(AppWindow, Rc<App>), slint::PlatformError> 
         slices: RefCell::default(),
         styled: Cell::new(None),
         dialog: Cell::new(None),
+        saver: RefCell::new(saver),
+        save_timer: Timer::default(),
+        text: RefCell::new(text),
         window: window.as_weak(),
     });
     APP.set(Rc::downgrade(&app));
@@ -502,30 +589,39 @@ fn create(clock: Instant) -> Result<(AppWindow, Rc<App>), slint::PlatformError> 
     window.set_win_amount(look.amount.level().into());
     window.set_show_big_result(look.big_result);
     app.refresh();
+    if changed {
+        app.save_soon();
+    }
     Ok((window, app))
 }
 
 #[cfg(test)]
 mod tests {
     use std::ops::ControlFlow;
+    use std::path::Path;
 
     use i_slint_core::accessibility::AccessibleStringProperty;
     use i_slint_core::item_tree::{ItemRc, ItemTreeVTable, ParentItemTraversalMode};
-    use i_slint_core::items::{Clip, ComplexText, ItemVTable, Path, SimpleText};
+    use i_slint_core::items::{Clip, ComplexText, ItemVTable, Path as PathItem, SimpleText};
     use i_slint_core::window::WindowInner;
     use slint::Model;
     use slint::platform::{Key, WindowEvent};
+    use tempfile::tempdir;
     use vtable::{HasStaticVTable, VRcMapped};
 
     use super::*;
 
     fn open() -> (AppWindow, Rc<App>) {
+        open_with(Start::default())
+    }
+
+    fn open_with(start: Start) -> (AppWindow, Rc<App>) {
         thread_local! {
             static INIT: () = i_slint_backend_testing::init_no_event_loop();
         }
         INIT.with(|()| ());
         let started = Instant::now() - Duration::from_secs(60);
-        let (window, app) = create(started).unwrap();
+        let (window, app) = create(started, start).unwrap();
         window.show().unwrap();
         window
             .window()
@@ -653,7 +749,7 @@ mod tests {
                 }
                 std::thread::sleep(Duration::from_millis(600));
                 settle();
-                let paths: Vec<_> = all::<Path>(&window)
+                let paths: Vec<_> = all::<PathItem>(&window)
                     .into_iter()
                     // Not slices or the pointer.
                     .filter(|(_, p)| ![200.0, 38.0].contains(&p.as_pin_ref().viewbox_width()))
@@ -1028,5 +1124,235 @@ mod tests {
         });
         assert!((5..=6).contains(&level()), "{}", level());
         assert_space_spins(&window, &app);
+    }
+
+    /// Lets the save delay pass, then waits for `done`.
+    fn wait_for_save(app: &App, done: impl Fn() -> bool) {
+        i_slint_backend_testing::mock_elapsed_time(SAVE_DELAY);
+        for _ in 0..500 {
+            // No event loop here.
+            app.show_save_result();
+            if done() {
+                settle();
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("not saved");
+    }
+
+    fn saved(folder: &Path) -> Option<String> {
+        std::fs::read_to_string(folder.join("wheel.json")).ok()
+    }
+
+    fn load(folder: &Path) -> Start {
+        store::load(Some(folder.into()))
+    }
+
+    fn requests(app: &App) -> u32 {
+        app.saver.borrow().as_ref().unwrap().requests()
+    }
+
+    fn item_names(app: &App) -> Vec<String> {
+        let wheel = app.wheel.borrow();
+        wheel.items().iter().map(|i| i.name.clone()).collect()
+    }
+
+    #[test]
+    fn nothing_is_written_without_a_change() {
+        let dir = tempdir().unwrap();
+        let (window, app) = open_with(load(dir.path()));
+        assert_eq!(item_names(&app), SAMPLES);
+        window.invoke_preview();
+        press(&window, " ");
+        assert_eq!(app.wheel.borrow().state(), SpinState::Spinning);
+        i_slint_backend_testing::mock_elapsed_time(SAVE_DELAY * 4);
+        assert_eq!(requests(&app), 0);
+        app.close().unwrap();
+        assert_eq!(saved(dir.path()), None);
+    }
+
+    #[test]
+    fn changes_come_back_after_closing() {
+        let dir = tempdir().unwrap();
+        let (window, app) = open_with(load(dir.path()));
+        assert!(window.invoke_add_item("New".into()));
+        window.invoke_remove_item(0);
+        window.invoke_after_win_selected(1);
+        window.invoke_win_look_changed(3, 8, false);
+        // The delay has not passed.
+        app.close().unwrap();
+
+        let (window, app) = open_with(load(dir.path()));
+        assert_eq!(item_names(&app).len(), 8);
+        assert_eq!(item_names(&app)[7], "New");
+        assert_eq!(window.get_after_win(), 1);
+        assert_eq!((window.get_win_effect(), window.get_win_amount()), (3, 8.0));
+        assert!(!window.get_show_big_result());
+        assert_eq!(window.get_undo_name(), SAMPLES[0]);
+        window.invoke_undo();
+        assert_eq!(item_names(&app)[0], SAMPLES[0]);
+        while !item_names(&app).is_empty() {
+            window.invoke_remove_item(0);
+        }
+        app.close().unwrap();
+        let (_window, app) = open_with(load(dir.path()));
+        assert!(item_names(&app).is_empty());
+    }
+
+    #[test]
+    fn a_burst_of_changes_saves_once() {
+        let dir = tempdir().unwrap();
+        let (window, app) = open_with(load(dir.path()));
+        for i in 0..20 {
+            assert!(window.invoke_add_item(slint::format!("n{i}")));
+            window.invoke_win_look_changed(1, i % 10 + 1, true);
+            i_slint_backend_testing::mock_elapsed_time(SAVE_DELAY / 2);
+        }
+        assert_eq!(requests(&app), 0);
+        wait_for_save(&app, || saved(dir.path()).is_some());
+        assert_eq!(requests(&app), 1);
+        assert_eq!(saved(dir.path()).unwrap(), app.wheel.borrow().to_json());
+        // Spinning and redrawing save nothing.
+        press(&window, " ");
+        i_slint_backend_testing::mock_elapsed_time(SAVE_DELAY * 4);
+        assert_eq!(requests(&app), 1);
+    }
+
+    #[test]
+    fn closing_in_each_pending_state() {
+        for (after_win, left) in [
+            (AfterWin::Ask, 8),
+            (AfterWin::Keep, 8),
+            (AfterWin::Remove, 7),
+        ] {
+            let dir = tempdir().unwrap();
+            let (_window, app) = open_with(load(dir.path()));
+            win(&app, after_win);
+            assert_eq!(item_names(&app).len(), 8);
+            app.close().unwrap();
+
+            let (window, app) = open_with(load(dir.path()));
+            assert_eq!(item_names(&app).len(), left);
+            assert_eq!(app.wheel.borrow().after_win(), after_win);
+            assert_eq!(window.get_can_reset(), left == 7);
+            window.invoke_reset();
+            assert_eq!(item_names(&app), SAMPLES);
+            window.invoke_remove_item(0);
+            press(&window, " ");
+            assert_eq!(app.wheel.borrow().state(), SpinState::Spinning);
+            app.close().unwrap();
+            let (_window, app) = open_with(load(dir.path()));
+            assert_eq!(item_names(&app), SAMPLES[1..]);
+        }
+    }
+
+    #[test]
+    fn a_failed_save_is_shown_and_retried() {
+        let dir = tempdir().unwrap();
+        let folder = dir.path().join("data");
+        let (window, app) = open_with(load(&folder));
+        let size = (window.get_wheel_width(), window.get_wheel_height());
+        std::fs::write(&folder, "in the way").unwrap();
+        assert!(window.invoke_add_item("one".into()));
+        wait_for_save(&app, || !window.get_save_error().is_empty());
+        assert_eq!(count_text(&window, "Your changes could not be saved"), 1);
+        assert_eq!((window.get_wheel_width(), window.get_wheel_height()), size);
+
+        std::fs::remove_file(&folder).unwrap();
+        assert!(window.invoke_add_item("two".into()));
+        wait_for_save(&app, || window.get_save_error().is_empty());
+        assert_eq!(count_text(&window, "Your changes could not be saved"), 0);
+        assert_eq!(saved(&folder).unwrap(), app.wheel.borrow().to_json());
+        assert_space_spins(&window, &app);
+    }
+
+    #[test]
+    fn a_failed_save_is_retried_on_closing() {
+        let dir = tempdir().unwrap();
+        let folder = dir.path().join("data");
+        for fails in [true, false] {
+            let (window, app) = open_with(load(&folder));
+            std::fs::write(&folder, "in the way").unwrap();
+            assert!(window.invoke_add_item("one".into()));
+            wait_for_save(&app, || !window.get_save_error().is_empty());
+            if !fails {
+                std::fs::remove_file(&folder).unwrap();
+            }
+            assert_eq!(app.close().is_err(), fails);
+            assert_eq!(saved(&folder).is_some(), !fails);
+            if fails {
+                std::fs::remove_file(&folder).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn a_damaged_file_is_reported() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("wheel.json");
+        std::fs::write(&path, "{").unwrap();
+        let (window, app) = open_with(load(dir.path()));
+        window
+            .window()
+            .set_size(slint::LogicalSize::new(680.0, 520.0));
+        settle();
+        assert_eq!(item_names(&app), SAMPLES);
+        assert_eq!(count_text(&window, "Your saved wheel could not"), 1);
+        assert_eq!(count_text(&window, "Close"), 1);
+        window.invoke_close_message();
+        settle();
+        assert_eq!(count_text(&window, "Your saved wheel could not"), 0);
+        assert_space_spins(&window, &app);
+        app.close().unwrap();
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn a_repaired_wheel_is_saved_without_a_change() {
+        let dir = tempdir().unwrap();
+        let text = SpinWheel::with_names(["a", "b"]).to_json();
+        let text = text.replace(r#""a""#, "1");
+        std::fs::write(dir.path().join("wheel.json"), &text).unwrap();
+        let (window, app) = open_with(load(dir.path()));
+        assert_eq!(count_text(&window, "Parts of your saved wheel"), 1);
+        wait_for_save(&app, || saved(dir.path()).unwrap() != text);
+        assert_eq!(item_names(&app), ["b"]);
+        assert!(load(dir.path()).notice.is_empty());
+    }
+
+    #[test]
+    fn a_newer_file_is_never_saved_over() {
+        let dir = tempdir().unwrap();
+        let newer = r#"{"version": 2}"#;
+        std::fs::write(dir.path().join("wheel.json"), newer).unwrap();
+        let (window, app) = open_with(load(dir.path()));
+        assert_eq!(count_text(&window, "Your wheel was saved by a newer"), 1);
+        assert!(window.invoke_add_item("one".into()));
+        i_slint_backend_testing::mock_elapsed_time(SAVE_DELAY * 2);
+        app.close().unwrap();
+        assert_eq!(saved(dir.path()).unwrap(), newer);
+    }
+
+    #[test]
+    fn keys_work_after_the_focused_message_closes() {
+        for by_save in [false, true] {
+            let dir = tempdir().unwrap();
+            let folder = dir.path().join("data");
+            let (window, app) = open_with(load(&folder));
+            std::fs::write(&folder, "in the way").unwrap();
+            assert!(window.invoke_add_item("one".into()));
+            wait_for_save(&app, || !window.get_save_error().is_empty());
+            tab_to(&window, || window.get_message_focused());
+            if by_save {
+                std::fs::remove_file(&folder).unwrap();
+                app.act(|wheel, _| wheel.add_item("two").unwrap());
+                wait_for_save(&app, || window.get_save_error().is_empty());
+            } else {
+                press(&window, Key::Return);
+            }
+            assert_eq!(count_text(&window, "Your changes could not"), 0);
+            assert_space_spins(&window, &app);
+        }
     }
 }

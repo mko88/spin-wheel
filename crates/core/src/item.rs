@@ -59,6 +59,11 @@ pub fn is_valid_name(name: &str) -> bool {
     !name.trim().is_empty()
 }
 
+/// Whitespace runs collapse to one space. `None` for a blank name.
+pub(crate) fn clean_name(name: &str) -> Option<String> {
+    is_valid_name(name).then(|| name.split_whitespace().collect::<Vec<_>>().join(" "))
+}
+
 #[cfg(test)]
 pub(crate) fn weighted(weights: &[f64]) -> Vec<Item> {
     weights

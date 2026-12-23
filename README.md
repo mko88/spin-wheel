@@ -75,8 +75,31 @@ the app shows an error message and closes.
 | F11 | Enter or leave fullscreen |
 | Esc | Close the big result and effect; otherwise leave fullscreen |
 
-The app starts with sample items. Items, removals and settings are not saved
-when it closes.
+## What is saved
+
+Changes are saved by themselves within a second, and when the app closes:
+
+- the items with their order, colours and fonts
+- **After a win**, **Effect**, **Amount** and **Big result**
+- removed items, so **Undo** and **Reset** still work the next time
+
+Not saved: what **Redo** would remove, the shown result and the position of the
+wheel. Closing the app while an item is about to be removed removes it. Closing
+it with an open question keeps the item, and closing it during a spin changes
+nothing.
+
+The file is `%APPDATA%\spin-wheel\wheel.json`. To start over with the sample
+items, close the app and delete the file. A list that you empty yourself stays
+empty.
+
+- If the file is damaged, the app keeps it as `wheel-damaged-1.json` (or the
+  next free number) in the same folder and tells you. It uses the parts that it
+  can read, or else the sample items.
+- A file from a newer version of the app is left as it is. The app then starts
+  with the sample items and does not save.
+- If saving fails, a message over the wheel says so. The next change, or closing
+  the app, tries again.
+- If the app runs twice, the copy that saves last wins.
 
 ## Building
 

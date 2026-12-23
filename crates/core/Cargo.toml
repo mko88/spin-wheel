@@ -8,3 +8,4 @@ publish = false
 
 [dependencies]
 fastrand = { version = "2.5.0", default-features = false }
+serde_json = { version = "1.0.157", features = ["arbitrary_precision"] }

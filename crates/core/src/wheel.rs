@@ -1,10 +1,14 @@
+mod saved;
+
 use std::time::Duration;
+
+pub use saved::{LoadError, Loaded};
 
 use crate::celebration::{BigResult, Celebration, Preview, WinLook};
 use crate::color::{Color, PALETTE, next_color};
 use crate::effect::{EFFECT_DURATION, Effect};
 use crate::geometry::{Slice, normalize, slices};
-use crate::item::{Font, Item, is_valid_name};
+use crate::item::{Font, Item, clean_name};
 use crate::spin::{SpinPlan, plan_spin};
 
 /// Why an item was not added.
@@ -171,12 +175,11 @@ impl SpinWheel {
         if !self.can_edit() {
             return Err(AddError::Spinning);
         }
-        if !is_valid_name(name) {
+        let Some(name) = clean_name(name) else {
             return Err(AddError::BlankName);
-        }
+        };
         self.finish_removal();
         self.undone.clear();
-        let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
         let ring = self.ring();
         let neighbours: Vec<Color> = [ring.first(), ring.last()]
             .into_iter()
@@ -1134,7 +1137,7 @@ mod tests {
     fn name_validity_matches_add() {
         for name in ["", " ", "\t \n", "\u{3000}", "a", " a b "] {
             let added = SpinWheel::default().add_item(name).is_ok();
-            assert_eq!(is_valid_name(name), added, "{name:?}");
+            assert_eq!(crate::is_valid_name(name), added, "{name:?}");
         }
     }
 

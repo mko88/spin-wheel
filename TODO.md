@@ -1,7 +1,8 @@
 # Later milestones
 
-- Next: save items and settings, including item styles, "After a
-  win" and the win look (atomic writes)
+- Two running copies overwrite each other's saved wheel: the last to save wins
+- Limit the number of saved removals: each one stays in the file until it is
+  undone or reset
 - Items: edit, reorder, disable, bulk paste
 - Weight editing
 - Animate the list row when an item is removed
