@@ -841,7 +841,13 @@ impl SpinWheel {
             self.celebration = Some(Celebration::new(self.win_look, None, now, !seed));
             return true;
         }
-        if !self.finish_removal() {
+        if self.finish_removal() {
+            // It would strike the neighbour.
+            let shown = [&mut self.celebration, &mut self.preview];
+            for celebration in shown.into_iter().flatten() {
+                celebration.stop_lightning(now);
+            }
+        } else {
             self.close_big_result();
             self.settle_kept();
         }
@@ -1016,6 +1022,7 @@ impl From<AfterWin> for WinnerStatus {
 mod tests {
     use super::*;
     use crate::celebration::{CloseDelay, WinEffect};
+    use crate::effect::{Amount, EffectKind, Stage};
     use crate::spin::SpinSeconds;
 
     const T0: Duration = Duration::from_secs(1000);
@@ -2015,6 +2022,163 @@ mod tests {
         assert!(w.effect(over - TICK).is_some() && w.effect(over).is_none());
         assert!(!w.is_celebrating(over));
         assert!(w.start_spin(removed, 2).is_some());
+    }
+
+    fn look(effect: WinEffect, seconds: u8, amount: u8) -> WinLook {
+        WinLook {
+            effect,
+            amount: Amount::new(amount).unwrap(),
+            ..closing(seconds)
+        }
+    }
+
+    /// Whether lightning is seen, and how dark its shade is.
+    fn lightning_at(w: &SpinWheel, now: Duration) -> (bool, f64) {
+        let stage = Stage {
+            aspect: 1.5,
+            center: (0.75, 0.5),
+            radius: 0.45,
+        };
+        let Some((effect, elapsed)) = w.effect(now) else {
+            return (false, 0.0);
+        };
+        assert_eq!(effect.kind(), EffectKind::Lightning);
+        let mut pixels = vec![0; 60 * 40 * 4];
+        effect.draw_light(elapsed, stage, 60, &mut pixels);
+        (pixels.iter().any(|p| *p > 0), effect.shade(elapsed))
+    }
+
+    /// The last item was removed at `now`, just after a frame with this shade.
+    fn assert_lightning_ends(w: &SpinWheel, now: Duration, mut shade: f64) {
+        for ms in 0..5000 {
+            let (light, next) = lightning_at(w, now + Duration::from_millis(ms));
+            assert!(!light, "{ms}");
+            // Without a jump.
+            assert!((0.0..0.01).contains(&(shade - next)), "{ms} {shade} {next}");
+            shade = next;
+        }
+        assert_eq!(shade, 0.0);
+        let rest = now + Duration::from_millis(300);
+        assert!(!w.is_animating(rest) && !w.is_celebrating(rest));
+        assert_eq!(w.next_celebration_change(rest), None);
+        assert_eq!(w.next_update(rest), None);
+    }
+
+    #[test]
+    fn lightning_ends_with_an_automatic_removal() {
+        for effect in [WinEffect::Lightning, WinEffect::Random] {
+            for seconds in 1..=4 {
+                for amount in [1, 5, 10] {
+                    let mut w = wheel(AfterWin::Remove);
+                    w.set_win_look(look(effect, seconds, amount), T0);
+                    let end = (0..)
+                        .find_map(|seed| {
+                            let mut next = w.clone();
+                            let (_, end) = win(&mut next, T0, seed);
+                            let kind = next.effect(end).unwrap().0.kind();
+                            (kind == EffectKind::Lightning).then(|| {
+                                w = next;
+                                end
+                            })
+                        })
+                        .unwrap();
+                    assert!(lightning_at(&w, end + Duration::from_millis(400)).0);
+                    let removed = end + Duration::from_secs(seconds.into());
+                    let (_, shade) = lightning_at(&w, removed - TICK);
+                    assert_eq!(shade > 0.4, seconds < 4);
+                    assert!(!w.update(removed - TICK) && w.update(removed));
+                    assert_eq!(w.items().len(), 3);
+                    assert_lightning_ends(&w, removed, shade);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn lightning_of_a_preview_ends_with_the_automatic_removal() {
+        for seconds in [1, 2] {
+            for dismiss in [true, false] {
+                let mut w = wheel(AfterWin::Remove);
+                w.set_win_look(look(WinEffect::Lightning, seconds, 10), T0);
+                let (_, end) = win(&mut w, T0, 1);
+                let started = end + Duration::from_millis(500);
+                assert!(w.preview_win(started, 1));
+                let closes = started + Duration::from_secs(seconds.into());
+                let (now, shade) = if dismiss {
+                    // The lightning of the win is behind it.
+                    let now = closes - TICK;
+                    let mut behind = w.clone();
+                    behind.preview = None;
+                    let shade = lightning_at(&behind, now).1;
+                    assert!(w.dismiss(now));
+                    (now, shade)
+                } else {
+                    let shade = lightning_at(&w, closes - TICK).1;
+                    assert!(w.update(closes));
+                    (closes, shade)
+                };
+                assert_eq!(w.items().len(), 3);
+                assert_lightning_ends(&w, now, shade);
+            }
+        }
+    }
+
+    #[test]
+    fn lightning_ends_when_the_winner_is_removed_by_hand() {
+        let removals: [fn(&mut SpinWheel, Duration); 2] = [
+            |w, _| assert!(w.remove_winner()),
+            |w, now| {
+                assert!(w.remove_winner() && w.undo().is_some());
+                assert!(w.preview_win(now, 1) && w.is_animating(now));
+                assert!(w.redo().is_some());
+            },
+        ];
+        for remove in removals {
+            let mut w = wheel(AfterWin::Ask);
+            w.set_win_look(look(WinEffect::Lightning, 1, 10), T0);
+            let (_, end) = win(&mut w, T0, 1);
+            let now = end + Duration::from_secs(1);
+            assert!(!w.update(now) && w.is_animating(now));
+            remove(&mut w, now);
+            assert_eq!(w.items().len(), 3);
+            assert_lightning_ends(&w, now, 0.0);
+        }
+    }
+
+    #[test]
+    fn lightning_plays_on_without_a_removal() {
+        for preview in [false, true] {
+            let mut w = wheel(AfterWin::Keep);
+            w.set_win_look(look(WinEffect::Lightning, 1, 10), T0);
+            let (_, end) = win(&mut w, T0, 1);
+            if preview {
+                assert!(w.dismiss(end) && w.preview_win(end, 1));
+            } else {
+                assert!(w.update(end + Duration::from_secs(1)));
+            }
+            assert!(lightning_at(&w, end + Duration::from_millis(2700)).0);
+            assert!(w.is_animating(end + EFFECT_DURATION - TICK));
+        }
+    }
+
+    #[test]
+    fn other_effects_play_on_after_a_removal() {
+        let effects = [
+            (WinEffect::Confetti, 4),
+            (WinEffect::Fireworks, 6),
+            (WinEffect::Rays, 4),
+        ];
+        for (effect, length) in effects {
+            for seconds in [1, 2] {
+                let mut w = wheel(AfterWin::Remove);
+                w.set_win_look(look(effect, seconds, 5), T0);
+                let (_, end) = win(&mut w, T0, 1);
+                assert!(w.update(end + Duration::from_secs(seconds.into())));
+                assert_eq!(w.items().len(), 3);
+                let over = end + Duration::from_secs(length);
+                assert!(w.is_animating(over - TICK) && !w.is_animating(over));
+            }
+        }
     }
 
     #[test]

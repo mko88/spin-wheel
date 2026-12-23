@@ -45,7 +45,8 @@ the app shows an error message and closes.
 - **Effect** (in Settings): **Confetti**, **Fireworks**, **Light rays**,
   **Lightning** (bolts strike the winner at the pointer, in front of its name),
   **Random** (one of the four each time) or **None**. **Amount** sets how much of
-  it you see, from 1 to 10. Fireworks last 6 seconds, the others 4.
+  it you see, from 1 to 10. Fireworks last 6 seconds, the others 4. Lightning
+  ends early if the item is removed before that.
 - **Spin** (in Settings): how the wheel turns, from the next spin on.
   - **Duration**: the whole spin, 2 to 20 seconds. Each spin is up to a second
     longer or shorter. With more than 11 items, a spin of 2 seconds is shortened

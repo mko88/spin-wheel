@@ -1,9 +1,11 @@
 //! Lightning drawn as light: bolts strike the winning slice at the pointer,
 //! then arcs crackle around the rim.
 
+use std::time::Duration;
+
 use fastrand::Rng;
 
-use crate::effect::{Amount, EFFECT_DURATION, Stage, between, spread};
+use crate::effect::{Amount, Stage, between, spread};
 use crate::fireworks::{Canvas, DIM, Rgb, Spark, draw_sparks};
 
 type Point = (f64, f64);
@@ -30,6 +32,8 @@ const ARC_LENGTH: f64 = 0.5;
 /// Seconds that a bolt takes down, and then to fade.
 const DOWN: f64 = 0.08;
 const FADE: f64 = 0.6;
+/// Time that the shade takes to come, and to go.
+pub(crate) const SHADE_FADE: Duration = Duration::from_millis(300);
 /// Place of the strikes, in disc radii from its centre.
 const IMPACT: f64 = 0.9;
 const BLUE: Rgb = [110.0, 150.0, 255.0];
@@ -152,10 +156,16 @@ impl Lightning {
         self.arcs.len() + self.bolts.iter().map(parts).sum::<usize>()
     }
 
-    /// How dark it is behind the light, 0 to 1.
-    pub fn shade(t: f64) -> f64 {
-        let end = EFFECT_DURATION.as_secs_f64();
-        DIM * (t / 0.3).min((end - t) / 0.3).clamp(0.0, 1.0)
+    /// Leaves no light.
+    pub fn stop(&mut self) {
+        self.bolts.clear();
+        self.arcs.clear();
+    }
+
+    /// How dark it is behind the light that ends at `end`, 0 to 1.
+    pub fn shade(t: f64, end: f64) -> f64 {
+        let fade = SHADE_FADE.as_secs_f64();
+        DIM * (t / fade).min((end - t) / fade).clamp(0.0, 1.0)
     }
 
     /// Like [`Fireworks::draw`](crate::fireworks::Fireworks::draw), without the
@@ -256,8 +266,8 @@ impl Arc {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::effect::Effect;
     use crate::effect::tests::amounts;
+    use crate::effect::{EFFECT_DURATION, Effect};
 
     const STAGE: Stage = Stage {
         aspect: 1.5,
@@ -456,7 +466,7 @@ mod tests {
         let shaded = |t| {
             // The light itself does not darken anything.
             assert!(frame(&l, t).iter().all(|p| *p == [0; 4]));
-            let strength = Lightning::shade(t);
+            let strength = Lightning::shade(t, EFFECT_DURATION.as_secs_f64());
             let pixels = shade.as_chunks().0.iter();
             let faded = |p: &[u8; 4]| p.map(|v| (f64::from(v) * strength) as u8);
             pixels.map(faded).collect::<Vec<[u8; 4]>>()

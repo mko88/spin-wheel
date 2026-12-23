@@ -5,7 +5,7 @@ use fastrand::Rng;
 use crate::color::{Color, PALETTE};
 use crate::fireworks::{Canvas, Fireworks};
 use crate::level::level;
-use crate::lightning::Lightning;
+use crate::lightning::{Lightning, SHADE_FADE};
 
 /// Length of every effect but fireworks.
 pub const EFFECT_DURATION: Duration = Duration::from_secs(4);
@@ -129,6 +129,7 @@ pub struct Effect {
     /// With the colour each has.
     motions: Vec<(usize, Motion)>,
     light: Option<Light>,
+    duration: Duration,
 }
 
 #[derive(Clone, Debug)]
@@ -167,6 +168,10 @@ impl Effect {
                 EffectKind::Lightning => Some(Light::Lightning(Lightning::new(amount, &mut rng))),
                 EffectKind::Confetti | EffectKind::Rays => None,
             },
+            duration: match kind {
+                EffectKind::Fireworks => FIREWORKS_DURATION,
+                _ => EFFECT_DURATION,
+            },
         }
     }
 
@@ -176,9 +181,14 @@ impl Effect {
 
     /// After this, nothing is left of it.
     pub fn duration(&self) -> Duration {
-        match self.kind {
-            EffectKind::Fireworks => FIREWORKS_DURATION,
-            _ => EFFECT_DURATION,
+        self.duration
+    }
+
+    /// Lightning strikes no more, and its shade fades out. Others play on.
+    pub(crate) fn stop_lightning(&mut self, elapsed: Duration) {
+        if let Some(Light::Lightning(lightning)) = &mut self.light {
+            lightning.stop();
+            self.duration = self.duration.min(elapsed + SHADE_FADE);
         }
     }
 
@@ -254,7 +264,7 @@ impl Effect {
     /// Opacity of the shade behind the big result, 0 to 1.
     pub fn shade(&self, elapsed: Duration) -> f64 {
         if self.is_in_front() {
-            Lightning::shade(elapsed.as_secs_f64())
+            Lightning::shade(elapsed.as_secs_f64(), self.duration.as_secs_f64())
         } else {
             0.0
         }

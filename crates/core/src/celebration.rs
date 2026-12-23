@@ -118,6 +118,13 @@ impl Celebration {
         self.big_result = false;
     }
 
+    pub fn stop_lightning(&mut self, now: Duration) {
+        let elapsed = self.elapsed(now);
+        if let Some(effect) = &mut self.effect {
+            effect.stop_lightning(elapsed);
+        }
+    }
+
     pub fn is_showing(&self, now: Duration) -> bool {
         self.shows_big_result(now) || self.effect(now).is_some()
     }
