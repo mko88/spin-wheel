@@ -58,8 +58,12 @@ enum Phase {
         /// The winner as it was when the spin ended.
         item: Item,
         status: WinnerStatus,
+        /// No longer follows the setting.
+        settled: bool,
         /// Start of the removal delay.
         since: Duration,
+        /// Pointer position within the winner's slice, 0 to 1.
+        within: f64,
     },
 }
 
@@ -74,7 +78,8 @@ struct Removal {
 ///
 /// Items cannot change during a spin. Adding or removing one by hand
 /// afterwards clears the result: an open question keeps the winner, a pending
-/// removal happens first. Undo and reset leave the result in place.
+/// removal happens first. Undo and reset leave the result in place and turn
+/// the wheel so that the pointer stays on the winner.
 ///
 /// Every change recolours as few items as needed to keep touching slices
 /// distinguishable.
@@ -175,15 +180,20 @@ impl SpinWheel {
         self.after_win
     }
 
-    /// Also applies to an open question or pending removal; a settled result
-    /// stays as it is. Changing to [`AfterWin::Remove`] starts the full delay.
+    /// Also applies to the winner shown, until it is settled by an answer, a
+    /// removal, or an undo or reset that finds it kept or about to be removed.
+    /// Changing to [`AfterWin::Remove`] starts the full delay.
     pub fn set_after_win(&mut self, after_win: AfterWin, now: Duration) {
         if after_win == self.after_win {
             return;
         }
         self.after_win = after_win;
-        if let Phase::Finished { status, since, .. } = &mut self.phase
-            && matches!(status, WinnerStatus::Asking | WinnerStatus::Removing)
+        if let Phase::Finished {
+            status,
+            settled: false,
+            since,
+            ..
+        } = &mut self.phase
         {
             *status = after_win.into();
             *since = now;
@@ -205,8 +215,14 @@ impl SpinWheel {
 
     fn answer(&mut self, answer: WinnerStatus) -> Option<u64> {
         match &mut self.phase {
-            Phase::Finished { id, status, .. } if *status == WinnerStatus::Asking => {
+            Phase::Finished {
+                id,
+                status,
+                settled,
+                ..
+            } if *status == WinnerStatus::Asking => {
                 *status = answer;
+                *settled = true;
                 Some(*id)
             }
             _ => None,
@@ -233,10 +249,11 @@ impl SpinWheel {
             return None;
         }
         if self.removing().is_some() {
-            self.keep_removing();
+            self.settle_kept();
             return self.winner().cloned();
         }
         let removal = self.removals.pop()?;
+        self.settle_kept();
         let item = removal.item.clone();
         self.restore(removal);
         Some(item)
@@ -252,7 +269,7 @@ impl SpinWheel {
         if !self.can_reset() {
             return false;
         }
-        self.keep_removing();
+        self.settle_kept();
         let (won, by_hand) = std::mem::take(&mut self.removals)
             .into_iter()
             .partition(|r| r.after_win);
@@ -276,11 +293,26 @@ impl SpinWheel {
         }
     }
 
-    fn keep_removing(&mut self) {
-        if let Phase::Finished { status, .. } = &mut self.phase
-            && *status == WinnerStatus::Removing
+    /// Settles a kept winner, or one about to be removed, as kept.
+    fn settle_kept(&mut self) {
+        if let Phase::Finished {
+            status, settled, ..
+        } = &mut self.phase
+            && matches!(status, WinnerStatus::Kept | WinnerStatus::Removing)
         {
             *status = WinnerStatus::Kept;
+            *settled = true;
+        }
+    }
+
+    /// Turns the wheel so that the pointer is back at its place in the
+    /// winner's slice.
+    fn point_at_winner(&mut self) {
+        if let Phase::Finished { within, .. } = self.phase
+            && let Some(winner) = self.winner_index()
+            && let Some(slice) = self.slices().into_iter().find(|s| s.item == winner)
+        {
+            self.rotation = normalize(-(slice.start + slice.sweep * within));
         }
     }
 
@@ -289,8 +321,12 @@ impl SpinWheel {
         let Some(removing) = self.removing() else {
             return false;
         };
-        if let Phase::Finished { status, .. } = &mut self.phase {
+        if let Phase::Finished {
+            status, settled, ..
+        } = &mut self.phase
+        {
             *status = WinnerStatus::Removed;
+            *settled = true;
         }
         self.take(removing, true).is_some()
     }
@@ -340,6 +376,7 @@ impl SpinWheel {
         {
             *status = WinnerStatus::Kept;
         }
+        self.point_at_winner();
     }
 
     fn colors(&self) -> Vec<Color> {
@@ -423,11 +460,15 @@ impl SpinWheel {
         }
         if let Phase::Spinning { plan, .. } = self.phase {
             self.rotation = normalize(plan.end);
+            let slice = self.slices().into_iter().find(|s| s.item == plan.winner);
+            let within = slice.map_or(0.5, |s| (normalize(-plan.end) - s.start) / s.sweep);
             self.phase = Phase::Finished {
                 id: self.ids[plan.winner],
                 item: self.items[plan.winner].clone(),
                 status: self.after_win.into(),
+                settled: false,
                 since: now,
+                within,
             };
             return true;
         }
@@ -746,6 +787,7 @@ mod tests {
         assert_eq!(slice_at(&w.slices(), angle), w.winner_index());
         assert!(w.update(end + REMOVAL_DELAY));
         assert_eq!(w.winner_status(), Some(WinnerStatus::Removed));
+        assert_eq!(w.winner_index(), None);
         assert_eq!(w.winner().unwrap().name, name);
         assert_eq!(w.items().len(), 3);
         assert_eq!(w.next_update(end + REMOVAL_DELAY), None);
@@ -1016,6 +1058,123 @@ mod tests {
         assert!(!names(&w).contains(&name.as_str()));
     }
 
+    /// The pointer is on the winner whenever the winner is on the wheel.
+    fn assert_pointer_on_winner(w: &SpinWheel, now: Duration) {
+        if let Some(winner) = w.winner_index() {
+            assert_eq!(slice_at(&w.slices(), w.angle(now)), Some(winner));
+        }
+    }
+
+    #[test]
+    fn restoring_items_keeps_the_pointer_on_the_winner() {
+        for seed in 0..1000 {
+            for by_reset in [true, false] {
+                let mut w = SpinWheel::with_names(["a", "b", "c", "d", "e", "f", "g", "h"]);
+                w.set_after_win(AfterWin::Remove, T0);
+                let mut now = T0;
+                for i in 0..3 {
+                    now = win(&mut w, now, seed + i).1 + REMOVAL_DELAY;
+                    assert!(w.update(now));
+                }
+                let (name, end) = win(&mut w, now, seed + 3);
+                if by_reset {
+                    assert!(w.reset());
+                    assert_pointer_on_winner(&w, end);
+                } else {
+                    while w.undo().is_some() {
+                        assert_pointer_on_winner(&w, end);
+                    }
+                }
+                assert_eq!(w.items().len(), 8);
+                assert_eq!(w.winner().unwrap().name, name);
+                assert!(w.winner_index().is_some());
+            }
+        }
+    }
+
+    #[test]
+    fn restoring_items_keeps_the_place_within_the_winning_slice() {
+        let within = |w: &SpinWheel| {
+            let slice = w
+                .slices()
+                .into_iter()
+                .find(|s| Some(s.item) == w.winner_index())
+                .unwrap();
+            (normalize(-w.angle(T0)) - slice.start) / slice.sweep
+        };
+        for seed in 0..100 {
+            let mut w = SpinWheel::with_names(["a", "b", "c", "d"]);
+            w.remove_item(1).unwrap();
+            w.remove_item(0).unwrap();
+            win(&mut w, T0, seed);
+            let before = within(&w);
+            while w.undo().is_some() {
+                assert!((within(&w) - before).abs() < 1e-9);
+            }
+        }
+    }
+
+    #[test]
+    fn unsettled_winner_follows_every_setting_change() {
+        use AfterWin::*;
+        let modes = [Ask, Keep, Remove];
+        for first in modes {
+            for second in modes {
+                for third in modes {
+                    let mut w = wheel(first);
+                    let (_, mut now) = win(&mut w, T0, 1);
+                    let mut current = first;
+                    let mut since = now;
+                    for next in [second, third] {
+                        now += REMOVAL_DELAY / 3;
+                        w.set_after_win(next, now);
+                        if next != current {
+                            since = now;
+                        }
+                        current = next;
+                        assert_eq!(w.winner_status(), Some(next.into()));
+                        assert_eq!(w.items().len(), 4);
+                    }
+                    let path = (first, second, third);
+                    assert!(!w.update(since + REMOVAL_DELAY - TICK), "{path:?}");
+                    let removed = w.update(since + REMOVAL_DELAY);
+                    assert_eq!(removed, third == Remove, "{path:?}");
+                    assert_eq!(w.keep_winner(), third == Ask, "{path:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn settled_winner_ignores_setting_changes() {
+        type Settle = fn(&mut SpinWheel);
+        let settle: [(AfterWin, Settle); 5] = [
+            (AfterWin::Ask, |w| assert!(w.keep_winner())),
+            (AfterWin::Remove, |w| assert!(w.undo().is_some())),
+            (AfterWin::Remove, |w| assert!(w.reset())),
+            (AfterWin::Keep, |w| assert!(w.undo().is_some())),
+            (AfterWin::Keep, |w| assert!(w.reset())),
+        ];
+        for (i, (mode, settle)) in settle.into_iter().enumerate() {
+            let mut w = wheel(AfterWin::Ask);
+            let (_, end) = win(&mut w, T0, 1);
+            assert!(w.remove_winner());
+            w.set_after_win(mode, end);
+            let (_, end) = win(&mut w, end, 2);
+            settle(&mut w);
+            for next in [
+                AfterWin::Ask,
+                AfterWin::Remove,
+                AfterWin::Keep,
+                AfterWin::Remove,
+            ] {
+                w.set_after_win(next, end);
+                assert_eq!(w.winner_status(), Some(WinnerStatus::Kept), "case {i}");
+                assert!(!w.update(end + REMOVAL_DELAY));
+            }
+        }
+    }
+
     /// Independent record of where every item should be.
     #[derive(Default)]
     struct Ledger {
@@ -1023,6 +1182,8 @@ mod tests {
         all: Vec<(Item, bool)>,
         /// Oldest first: index into `all`, removed after a win.
         removed: Vec<(usize, bool)>,
+        /// Shown winner that still follows the setting.
+        open: Option<usize>,
         pending: Option<usize>,
     }
 
@@ -1037,6 +1198,7 @@ mod tests {
         }
 
         fn settle(&mut self) {
+            self.open = None;
             if let Some(index) = self.pending.take() {
                 self.remove(index, true);
             }
@@ -1084,31 +1246,39 @@ mod tests {
                             assert_eq!(w.remove_item(0), None);
                             now += length;
                             assert!(w.update(now));
+                            ledger.open = Some(ledger.find(&w.winner().unwrap().name));
                             if w.after_win() == AfterWin::Remove {
-                                ledger.pending = Some(ledger.find(&w.winner().unwrap().name));
+                                ledger.pending = ledger.open;
                             }
                         }
                     }
                     6 => {
                         now += REMOVAL_DELAY;
                         w.update(now);
-                        ledger.settle();
+                        if ledger.pending.is_some() {
+                            ledger.settle();
+                        }
                     }
                     7 => {
                         let mode =
                             [AfterWin::Ask, AfterWin::Keep, AfterWin::Remove][random.usize(..3)];
                         w.set_after_win(mode, now);
-                        ledger.pending = (w.winner_status() == Some(WinnerStatus::Removing))
-                            .then(|| ledger.find(&w.winner().unwrap().name));
+                        ledger.pending = ledger.open.filter(|_| mode == AfterWin::Remove);
                     }
                     8 => {
-                        let name = w.winner().map(|i| i.name.clone());
-                        if w.remove_winner() {
-                            ledger.remove(ledger.find(&name.unwrap()), true);
+                        let asking = ledger.open.filter(|_| w.after_win() == AfterWin::Ask);
+                        assert_eq!(w.remove_winner(), asking.is_some());
+                        if let Some(index) = asking {
+                            ledger.open = None;
+                            ledger.remove(index, true);
                         }
                     }
                     9 => {
-                        w.keep_winner();
+                        let asking = ledger.open.is_some() && w.after_win() == AfterWin::Ask;
+                        assert_eq!(w.keep_winner(), asking);
+                        if asking {
+                            ledger.open = None;
+                        }
                     }
                     10 => {
                         let undone = w.undo().map(|i| ledger.find(&i.name));
@@ -1118,9 +1288,14 @@ mod tests {
                             Some(index)
                         });
                         assert_eq!(undone, expected);
+                        if undone.is_some() && w.after_win() != AfterWin::Ask {
+                            ledger.open = None;
+                        }
                     }
                     11 => {
-                        w.reset();
+                        if w.reset() && w.after_win() != AfterWin::Ask {
+                            ledger.open = None;
+                        }
                         ledger.pending = None;
                         for (index, _) in ledger.removed.extract_if(.., |r| r.1) {
                             ledger.all[index].1 = true;
@@ -1140,6 +1315,7 @@ mod tests {
                     .collect();
                 let actual: Vec<_> = w.items().iter().map(fields).collect();
                 assert_eq!(actual, expected, "seed {seed} step {step}");
+                assert_pointer_on_winner(&w, now);
                 let can_reset = ledger.pending.is_some() || ledger.removed.iter().any(|r| r.1);
                 assert_eq!(w.can_reset(), can_reset);
                 assert_eq!(

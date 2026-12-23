@@ -29,7 +29,10 @@ the app shows an error message and closes.
 - An item may change colour after another is removed or restored, so
   that touching slices differ.
 - Items cannot be changed, restored or reset while the wheel is spinning.
-- Adding an item, or removing one with **×**, clears the shown result.
+- Adding an item, or removing one with **×**, clears the shown result. If the
+  winner is about to be removed, it is removed at once.
+- Changing **After a win** also applies to the winner shown, unless you have
+  already answered, undone or reset.
 - Names too long for a slice are shortened with "…". With very many items the
   wheel shows colours only; the winner's name still appears under it.
 - **Help → About** shows the version and the Slint licence notice.

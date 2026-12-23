@@ -8,7 +8,7 @@ use std::process::ExitCode;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use slint::{ComponentHandle, ModelRc, Timer, TimerMode, VecModel};
+use slint::{ComponentHandle, ModelRc, SharedString, Timer, TimerMode, VecModel};
 use spin_wheel_core::{AfterWin, Color, Item, SpinState, SpinWheel, WinnerStatus, is_valid_name};
 
 slint::include_modules!();
@@ -16,8 +16,12 @@ slint::include_modules!();
 const VERSION: &str = env!("SPIN_WHEEL_VERSION");
 /// Half the viewbox size of the slice paths in wheel.slint.
 const PATH_RADIUS: f64 = 100.0;
-/// In the order of the "After a win" list in app.slint.
-const AFTER_WIN: [AfterWin; 3] = [AfterWin::Ask, AfterWin::Keep, AfterWin::Remove];
+/// Entries of the "After a win" list.
+const AFTER_WIN: [(AfterWin, &str); 3] = [
+    (AfterWin::Ask, "Ask"),
+    (AfterWin::Keep, "Keep item"),
+    (AfterWin::Remove, "Remove item"),
+];
 const SAMPLES: [&str; 8] = [
     "Pizza", "Sushi", "Tacos", "Ramen", "Burgers", "Curry", "Salad", "Pasta",
 ];
@@ -180,7 +184,7 @@ fn run() -> Result<(), slint::PlatformError> {
     let a = app.clone();
     window.on_after_win_selected(move |index| {
         let mode = usize::try_from(index).ok().and_then(|i| AFTER_WIN.get(i));
-        if let Some(mode) = mode {
+        if let Some((mode, _)) = mode {
             a.act(|wheel, now| wheel.set_after_win(*mode, now));
         }
     });
@@ -201,8 +205,10 @@ fn run() -> Result<(), slint::PlatformError> {
         a.act(|wheel, _| wheel.reset());
     });
 
+    let labels: Vec<SharedString> = AFTER_WIN.iter().map(|(_, l)| (*l).into()).collect();
+    window.set_after_win_labels(ModelRc::new(VecModel::from(labels)));
     let mode = app.wheel.borrow().after_win();
-    let index = AFTER_WIN.iter().position(|m| *m == mode).unwrap_or(0);
+    let index = AFTER_WIN.iter().position(|(m, _)| *m == mode).unwrap_or(0);
     window.set_after_win(index as i32);
     app.refresh();
     window.run()

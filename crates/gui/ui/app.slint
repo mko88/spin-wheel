@@ -224,6 +224,7 @@ export component AppWindow inherits Window {
     in property <bool> can-undo;
     in property <bool> can-reset;
     in property <string> undo-name;
+    in property <[string]> after-win-labels;
     in-out property <int> after-win;
     in property <string> winner-name;
     in property <color> winner-fill;
@@ -433,7 +434,7 @@ export component AppWindow inherits Window {
                             vertical-alignment: center;
                         }
                         ComboBox {
-                            model: ["Ask", "Keep item", "Remove item"];
+                            model: root.after-win-labels;
                             current-index <=> root.after-win;
                             accessible-label: "After a win";
                             selected => {
