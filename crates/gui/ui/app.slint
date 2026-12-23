@@ -305,6 +305,22 @@ component Page inherits ScrollView {
         }
     }
 
+    // Control with the focus, relative to the page.
+    out property <int> focused;
+    private property <length> focused-top;
+    private property <length> focused-height;
+    out property <length> top: root.absolute-position.y + root.content-y + root.focused-top;
+    out property <length> bottom: self.top + root.focused-height;
+
+    public function note(focus: bool, top: length, height: length) {
+        root.focused += focus ? 1 : -1;
+        if focus {
+            root.focused-top = top - root.absolute-position.y - root.content-y;
+            root.focused-height = height;
+            root.reveal(top, height);
+        }
+    }
+
     VerticalLayout {
         alignment: start;
         spacing: 12px;
@@ -626,6 +642,12 @@ export component AppWindow inherits Window {
     in property <int> most-seconds;
     // Always whole.
     in-out property <float> closing-seconds;
+    // Always whole.
+    in-out property <float> spin-seconds;
+    in-out property <float> spin-speed;
+    in-out property <float> spin-slowdown;
+    in property <int> least-spin-seconds;
+    in property <int> most-spin-seconds;
     in property <bool> celebrating;
     in property <bool> animating;
     in property <[color]> effect-colors;
@@ -678,6 +700,8 @@ export component AppWindow inherits Window {
     callback after-win-selected(int);
     // Effect, amount, closing, seconds.
     callback win-look-changed(int, int, int, int);
+    // Seconds, speed, slowdown.
+    callback spin-look-changed(int, int, int);
     callback preview();
     callback dismiss();
     pure callback big-scale(duration) -> float;
@@ -715,6 +739,10 @@ export component AppWindow inherits Window {
     out property <length> amount-y: amount.slider-y;
     out property <length> amount-width: amount.slider-width;
     out property <angle> wheel-rotation: wheel.rotation;
+    out property <bool> setting-focused: settings-page.focused > 0;
+    out property <length> setting-top: settings-page.top;
+    out property <length> setting-bottom: settings-page.bottom;
+    out property <length> undo-top: undo-button.absolute-position.y;
     out property <length> list-top: list.absolute-position.y;
     out property <length> list-bottom: list.absolute-position.y + list.visible-height;
     out property <length> wheel-disc: wheel.disc-size;
@@ -723,6 +751,10 @@ export component AppWindow inherits Window {
     out property <length> wheel-width: wheel.width;
     out property <length> wheel-height: wheel.height;
     out property <length> wheel-y: wheel.absolute-position.y;
+
+    function change-spin-look() {
+        root.spin-look-changed(root.spin-seconds, root.spin-speed, root.spin-slowdown);
+    }
 
     function change-win-look() {
         root.win-look-changed(root.win-effect, root.win-amount, root.closing, root.closing-seconds);
@@ -1242,9 +1274,7 @@ export component AppWindow inherits Window {
                             }
                             SettingRow {
                                 changed focused => {
-                                    if self.focused {
-                                        settings-page.reveal(self.absolute-position.y, self.height);
-                                    }
+                                    settings-page.note(self.focused, self.absolute-position.y, self.height);
                                 }
                                 label: "After a win";
                                 model: root.after-win-labels;
@@ -1255,9 +1285,7 @@ export component AppWindow inherits Window {
                             }
                             SettingRow {
                                 changed focused => {
-                                    if self.focused {
-                                        settings-page.reveal(self.absolute-position.y, self.height);
-                                    }
+                                    settings-page.note(self.focused, self.absolute-position.y, self.height);
                                 }
                                 label: "Winner stays";
                                 model: root.closing-labels;
@@ -1268,9 +1296,7 @@ export component AppWindow inherits Window {
                             }
                             SliderRow {
                                 changed slider-focused => {
-                                    if self.slider-focused {
-                                        settings-page.reveal(self.absolute-position.y, self.height);
-                                    }
+                                    settings-page.note(self.slider-focused, self.absolute-position.y, self.height);
                                 }
                                 label: "Seconds";
                                 enabled: root.closing == 1;
@@ -1283,9 +1309,7 @@ export component AppWindow inherits Window {
                             }
                             SettingRow {
                                 changed focused => {
-                                    if self.focused {
-                                        settings-page.reveal(self.absolute-position.y, self.height);
-                                    }
+                                    settings-page.note(self.focused, self.absolute-position.y, self.height);
                                 }
                                 label: "Effect";
                                 model: root.effect-labels;
@@ -1296,9 +1320,7 @@ export component AppWindow inherits Window {
                             }
                             amount := SliderRow {
                                 changed slider-focused => {
-                                    if self.slider-focused {
-                                        settings-page.reveal(self.absolute-position.y, self.height);
-                                    }
+                                    settings-page.note(self.slider-focused, self.absolute-position.y, self.height);
                                 }
                                 label: "Amount";
                                 minimum: root.least-amount;
@@ -1310,9 +1332,7 @@ export component AppWindow inherits Window {
                             }
                             Button {
                                 changed has-focus => {
-                                    if self.has-focus {
-                                        settings-page.reveal(self.absolute-position.y, self.height);
-                                    }
+                                    settings-page.note(self.has-focus, self.absolute-position.y, self.height);
                                 }
                                 text: "Preview";
                                 enabled: root.can-edit;
@@ -1321,11 +1341,54 @@ export component AppWindow inherits Window {
                                     root.preview();
                                 }
                             }
+                            Text {
+                                text: "Spin";
+                                color: Palette.foreground;
+                                font-size: 16px;
+                                font-weight: 600;
+                            }
+                            SliderRow {
+                                changed slider-focused => {
+                                    settings-page.note(self.slider-focused, self.absolute-position.y, self.height);
+                                }
+                                label: "Duration";
+                                minimum: root.least-spin-seconds;
+                                maximum: root.most-spin-seconds;
+                                unit: " s";
+                                value <=> root.spin-seconds;
+                                selected => {
+                                    root.change-spin-look();
+                                }
+                            }
+                            SliderRow {
+                                changed slider-focused => {
+                                    settings-page.note(self.slider-focused, self.absolute-position.y, self.height);
+                                }
+                                label: "Speed";
+                                minimum: 1;
+                                maximum: 10;
+                                value <=> root.spin-speed;
+                                selected => {
+                                    root.change-spin-look();
+                                }
+                            }
+                            SliderRow {
+                                changed slider-focused => {
+                                    settings-page.note(self.slider-focused, self.absolute-position.y, self.height);
+                                }
+                                label: "Slowdown";
+                                minimum: 1;
+                                maximum: 10;
+                                value <=> root.spin-slowdown;
+                                selected => {
+                                    root.change-spin-look();
+                                }
+                            }
                         }
                     }
                     HorizontalLayout {
                         spacing: 8px;
-                        Button {
+                        undo-button := Button {
                             horizontal-stretch: 1;
                             text: "Undo";
                             enabled: root.can-undo;

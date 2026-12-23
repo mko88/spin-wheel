@@ -19,8 +19,9 @@ use slint::{
     VecModel,
 };
 use spin_wheel_core::{
-    AfterWin, Amount, Change, CloseDelay, Color, Font, Item, PALETTE, ShownSlice, SpinState,
-    SpinWheel, Stage, TextSize, WheelView, WinEffect, WinLook, WinnerStatus, is_valid_name,
+    AfterWin, Amount, Change, CloseDelay, Color, Font, Item, PALETTE, ShownSlice, Slowdown,
+    SpinLook, SpinSeconds, SpinSpeed, SpinState, SpinWheel, Stage, TextSize, WheelView, WinEffect,
+    WinLook, WinnerStatus, is_valid_name,
 };
 
 use text::{Face, Fit, Fitter, SliceFit};
@@ -870,6 +871,22 @@ fn create(
         }
     });
     let a = app.clone();
+    window.on_spin_look_changed(move |seconds, speed, slowdown| {
+        let level = |value: i32| u8::try_from(value).ok();
+        if let (Some(seconds), Some(speed), Some(slowdown)) = (
+            level(seconds).and_then(SpinSeconds::new),
+            level(speed).and_then(SpinSpeed::new),
+            level(slowdown).and_then(Slowdown::new),
+        ) {
+            let look = SpinLook {
+                seconds,
+                speed,
+                slowdown,
+            };
+            a.act(|wheel, _| wheel.set_spin_look(look));
+        }
+    });
+    let a = app.clone();
     window.on_preview(move || {
         a.act(|wheel, now| wheel.preview_win(now, fastrand::u64(..)));
     });
@@ -922,12 +939,18 @@ fn create(
     window.set_closing_labels(labels(&CLOSING));
     window.set_closing(index_of(&CLOSING, look.closes_by_itself));
     window.set_items(app.rows.clone().into());
+    window.set_least_spin_seconds(SpinSeconds::MIN.level().into());
+    window.set_most_spin_seconds(SpinSeconds::MAX.level().into());
     window.set_least_text_size(TextSize::MIN.percent().into());
     window.set_most_text_size(TextSize::MAX.percent().into());
     window.set_text_size_step(TextSize::STEP.into());
     window.set_least_seconds(CloseDelay::MIN.level().into());
     window.set_most_seconds(CloseDelay::MAX.level().into());
     window.set_closing_seconds(look.closes_after.level().into());
+    let look = app.wheel.borrow().spin_look();
+    window.set_spin_seconds(look.seconds.level().into());
+    window.set_spin_speed(look.speed.level().into());
+    window.set_spin_slowdown(look.slowdown.level().into());
     app.refresh();
     Ok((window, app))
 }
@@ -2519,6 +2542,69 @@ mod tests {
             let (_window, app) = open_with(dir.path());
             assert_eq!(item_names(&app), SAMPLES[1..]);
         }
+    }
+
+    #[test]
+    fn spin_settings_change_the_next_spin_and_come_back() {
+        let dir = tempdir().unwrap();
+        let (window, app) = open_with(dir.path());
+        assert_eq!(window.get_spin_seconds(), 5.0);
+        window.invoke_show_settings();
+        settle();
+        tab_to(&window, || window.get_setting_focused());
+        for key in [Key::Tab, Key::Tab, Key::Tab, Key::Tab, Key::Tab] {
+            press(&window, key);
+        }
+        for key in [
+            Key::End,
+            Key::LeftArrow,
+            Key::Tab,
+            Key::Home,
+            Key::Tab,
+            Key::LeftArrow,
+        ] {
+            press(&window, key);
+        }
+        let shown = |w: &AppWindow| {
+            (
+                w.get_spin_seconds(),
+                w.get_spin_speed(),
+                w.get_spin_slowdown(),
+            )
+        };
+        assert_eq!(shown(&window), (19.0, 1.0, 7.0));
+        assert_eq!(count_text(&window, "19 s"), 1);
+        window.invoke_spin_look_changed(21, 3, 1);
+        window.invoke_spin_look_changed(9, 0, 1);
+        press(&window, " ");
+        let wait = app.wheel.borrow().next_update(app.now()).unwrap();
+        assert!((18.0..=19.0).contains(&wait.as_secs_f64()), "{wait:?}");
+        app.close().unwrap();
+        let (window, _app) = open_with(dir.path());
+        assert_eq!(shown(&window), (19.0, 1.0, 7.0));
+    }
+
+    #[test]
+    fn every_setting_is_reachable_in_the_smallest_window() {
+        let (window, _app) = open();
+        resize(&window, (680.0, 520.0));
+        window.invoke_show_settings();
+        settle();
+        let (top, bottom) = (window.get_list_top(), window.get_undo_top());
+        tab_to(&window, || window.get_setting_focused());
+        let mut seen = Vec::new();
+        while window.get_setting_focused() {
+            settle();
+            let (from, to) = (window.get_setting_top(), window.get_setting_bottom());
+            assert!(
+                to > from && from >= top - 60.0 && to <= bottom,
+                "{from} {to} {bottom}"
+            );
+            seen.push(from);
+            press(&window, Key::Tab);
+        }
+        // Lists, sliders ("Seconds" is off) and the preview.
+        assert_eq!(seen.len(), 8);
     }
 
     #[test]

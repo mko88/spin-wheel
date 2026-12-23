@@ -9,7 +9,7 @@ use crate::color::{Color, PALETTE, next_color};
 use crate::effect::{EFFECT_DURATION, Effect};
 use crate::geometry::{Slice, normalize, slices};
 use crate::item::{Font, Item, TextSize, clean_name};
-use crate::spin::{SpinPlan, plan_spin};
+use crate::spin::{SpinLook, SpinPlan, plan_spin};
 
 /// Why an item was not added.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -152,6 +152,7 @@ pub struct SpinWheel {
     rotation: f64,
     phase: Phase,
     win_look: WinLook,
+    spin_look: SpinLook,
     celebration: Option<Celebration>,
     /// Shown in place of the celebration while it runs.
     preview: Option<Celebration>,
@@ -176,6 +177,7 @@ impl SpinWheel {
             rotation: 0.0,
             phase: Phase::Idle,
             win_look: WinLook::default(),
+            spin_look: SpinLook::default(),
             celebration: None,
             preview: None,
         }
@@ -738,7 +740,7 @@ impl SpinWheel {
             return None;
         }
         self.finish_removal();
-        let plan = plan_spin(&self.items, self.rotation, seed)?;
+        let plan = plan_spin(&self.items, self.rotation, self.spin_look, seed)?;
         self.phase = Phase::Spinning {
             plan,
             started: now,
@@ -803,6 +805,15 @@ impl SpinWheel {
             self.settle_kept();
         }
         true
+    }
+
+    pub fn spin_look(&self) -> SpinLook {
+        self.spin_look
+    }
+
+    /// Applies from the next spin.
+    pub fn set_spin_look(&mut self, look: SpinLook) {
+        self.spin_look = look;
     }
 
     pub fn win_look(&self) -> WinLook {
@@ -965,8 +976,25 @@ mod tests {
     use super::*;
     use crate::celebration::{CloseDelay, WinEffect};
     use crate::geometry::slice_at;
+    use crate::spin::SpinSeconds;
 
     const T0: Duration = Duration::from_secs(1000);
+
+    #[test]
+    fn spin_settings_apply_from_the_next_spin() {
+        let mut w = SpinWheel::with_names(["a", "b", "c"]);
+        let length = w.start_spin(T0, 1).unwrap();
+        assert_eq!(length, Duration::from_secs(5));
+        let before = w.angle(T0 + length / 3);
+        let look = SpinLook {
+            seconds: SpinSeconds::new(12).unwrap(),
+            ..SpinLook::default()
+        };
+        w.set_spin_look(look);
+        assert_eq!((w.spin_look(), w.angle(T0 + length / 3)), (look, before));
+        assert!(w.update(T0 + length));
+        assert_eq!(w.start_spin(T0 + length, 1), Some(Duration::from_secs(12)));
+    }
 
     #[test]
     fn full_spin() {

@@ -29,6 +29,12 @@ the app shows an error message and closes.
 - **Effect** (in Settings): **Confetti**, **Fireworks**, **Light rays**,
   **Random** (one of the three each time) or **None**. **Amount** sets how
   much of it you see, from 1 to 10. Effects last 4 seconds.
+- **Spin** (in Settings): how the wheel turns, from the next spin on.
+  - **Duration**: the whole spin, 2 to 20 seconds.
+  - **Speed**: the top speed. With many items the wheel turns more slowly, so
+    that it never seems to stand still or turn backwards.
+  - **Slowdown**: how much of the time is spent slowing down. A low value stops
+    the wheel abruptly.
 - **Preview** (in Settings): plays the current effect and pop-up without
   spinning. The result does not change, and the pop-up closes by itself. An
   automatic removal waits until it has closed.
@@ -97,8 +103,8 @@ the app shows an error message and closes.
 Changes are saved by themselves within two seconds, and when the app closes:
 
 - the items with their order, colours, fonts and text sizes
-- **After a win**, **Winner stays**, **Seconds**, **Effect** and
-  **Amount**
+- **After a win**, **Winner stays**, **Seconds**, **Effect**,
+  **Amount** and the **Spin** settings
 - removed items, so **Undo** and **Reset** still work the next time
 
 Not saved: what **Redo** would do, undoing a changed text (the new text itself

@@ -4,13 +4,75 @@ use fastrand::Rng;
 
 use crate::geometry::{normalize, slices};
 use crate::item::Item;
+use crate::level::level;
 
-/// Length of one spin.
-pub const SPIN_DURATION: Duration = Duration::from_millis(5000);
-const MIN_TURNS: u32 = 5;
-const MAX_TURNS: u32 = 7;
+level! {
+    /// Length of a spin in seconds.
+    SpinSeconds, 2..=20, 5
+}
+
+level! {
+    /// Top speed, from slow to as fast as looks right with the items.
+    SpinSpeed, 1..=10, 7
+}
+
+level! {
+    /// Share of the spin spent slowing down.
+    Slowdown, 1..=10, 8
+}
+
+/// How the wheel spins. Applies from the next spin.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SpinLook {
+    pub seconds: SpinSeconds,
+    pub speed: SpinSpeed,
+    pub slowdown: Slowdown,
+}
+
+/// Turns per second.
+const SLOWEST: f64 = 1.0;
+const FASTEST: f64 = 4.6;
+/// With many items the top speed goes no lower than this.
+const LEAST_TOP: f64 = 1.2;
+/// Frames per second for which the direction must stay clear.
+const FRAMES: f64 = 60.0;
+/// Most of a slice that may pass in one frame. From half a slice on, the wheel
+/// seems to turn backwards.
+const SLICE_PER_FRAME: f64 = 0.45;
+/// Share of the spin spent speeding up, and its limit in seconds.
+const SPEED_UP: f64 = 0.15;
+const LONGEST_SPEED_UP: f64 = 1.0;
+/// Shares of the spin at the lowest and highest slowdown.
+const SLOW_DOWN: (f64, f64) = (0.2, 0.85);
 /// Share of the slice kept clear on each side of the landing range.
 const EDGE_MARGIN: f64 = 0.1;
+
+/// Position of a level in its range, 0 to 1.
+fn part(level: u8) -> f64 {
+    f64::from(level - 1) / 9.0
+}
+
+impl SpinLook {
+    /// Seconds spent speeding up and slowing down. What is left goes at top
+    /// speed.
+    fn ramps(self) -> (f64, f64) {
+        let total = f64::from(self.seconds.level());
+        let (least, most) = SLOW_DOWN;
+        let slow = least + (most - least) * part(self.slowdown.level());
+        ((SPEED_UP * total).min(LONGEST_SPEED_UP), slow * total)
+    }
+
+    /// Top speed in turns per second with this many slices.
+    fn top_speed(self, slices: usize) -> f64 {
+        let fastest = fastest(slices, SLICE_PER_FRAME);
+        SLOWEST + (fastest - SLOWEST) * part(self.speed.level())
+    }
+}
+
+fn fastest(slices: usize, per_frame: f64) -> f64 {
+    let clear = FRAMES * per_frame / slices.max(1) as f64;
+    clear.clamp(LEAST_TOP, FASTEST)
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct SpinPlan {
@@ -19,21 +81,40 @@ pub(crate) struct SpinPlan {
     pub start: f64,
     pub end: f64,
     pub duration: Duration,
+    /// Seconds.
+    speed_up: f64,
+    slow_down: f64,
 }
 
 impl SpinPlan {
-    /// Wheel rotation after `elapsed`, decelerating to `end`.
+    /// Degrees per second.
+    fn top_speed(&self) -> f64 {
+        let ramps = (self.speed_up + self.slow_down) / 2.0;
+        (self.end - self.start) / (self.duration.as_secs_f64() - ramps)
+    }
+
+    /// Wheel rotation after `elapsed`: speeds up, holds and slows down to `end`.
     pub fn angle_at(&self, elapsed: Duration) -> f64 {
         if elapsed >= self.duration {
             return self.end;
         }
-        let t = elapsed.as_secs_f64() / self.duration.as_secs_f64();
-        self.start + (self.end - self.start) * ease_out_cubic(t)
+        let (at, top) = (elapsed.as_secs_f64(), self.top_speed());
+        let left = self.duration.as_secs_f64() - at;
+        if at < self.speed_up {
+            self.start + top * ramp(at, self.speed_up)
+        } else if left < self.slow_down {
+            self.end - top * ramp(left, self.slow_down)
+        } else {
+            self.start + top * (at - self.speed_up / 2.0)
+        }
     }
 }
 
-fn ease_out_cubic(t: f64) -> f64 {
-    1.0 - (1.0 - t.clamp(0.0, 1.0)).powi(3)
+/// Seconds at full speed that cover what a smooth start of `length` covers in
+/// `at`. Speed and acceleration are continuous at both ends.
+fn ramp(at: f64, length: f64) -> f64 {
+    let x = at / length;
+    length * x.powi(3) * (1.0 - x / 2.0)
 }
 
 /// Item index, chosen in proportion to effective weight.
@@ -55,19 +136,44 @@ fn pick_weighted(items: &[Item], rng: &mut Rng) -> Option<usize> {
 
 /// Picks the winner, then the rotation that puts the pointer inside its slice.
 /// `None` when no item can win.
-pub(crate) fn plan_spin(items: &[Item], rotation: f64, seed: u64) -> Option<SpinPlan> {
+pub(crate) fn plan_spin(
+    items: &[Item],
+    rotation: f64,
+    look: SpinLook,
+    seed: u64,
+) -> Option<SpinPlan> {
     let mut rng = Rng::with_seed(seed);
     let winner = pick_weighted(items, &mut rng)?;
-    let slice = slices(items).into_iter().find(|s| s.item == winner)?;
+    let slices = slices(items);
+    let slice = slices.iter().find(|s| s.item == winner)?;
     let within = EDGE_MARGIN + (1.0 - 2.0 * EDGE_MARGIN) * rng.f64();
     let target = slice.start + slice.sweep * within;
     let start = normalize(rotation);
-    let turns = f64::from(rng.u32(MIN_TURNS..=MAX_TURNS));
+    let (speed_up, mut slow_down) = look.ramps();
+    let duration = Duration::from_secs(look.seconds.level().into());
+    // Only whole turns can be added, so the speed gives way a little.
+    let part = normalize(-target - start) / 360.0;
+    let total = duration.as_secs_f64();
+    let full_speed = total - (speed_up + slow_down) / 2.0;
+    let wanted = look.top_speed(slices.len()) * full_speed;
+    let mut whole = (wanted - part).round().max(0.0);
+    let limit = fastest(slices.len(), 0.5);
+    if whole + part > limit * full_speed {
+        // Longer at the limit, or else a turn less.
+        let shorter = 2.0 * (total - (whole + part) / limit) - speed_up;
+        if shorter >= SLOW_DOWN.0 * total {
+            slow_down = shorter;
+        } else {
+            whole = (whole - 1.0).max(0.0);
+        }
+    }
     Some(SpinPlan {
         winner,
         start,
-        end: start + 360.0 * turns + normalize(-target - start),
-        duration: SPIN_DURATION,
+        end: start + 360.0 * (whole + part),
+        duration,
+        speed_up,
+        slow_down,
     })
 }
 
@@ -111,7 +217,7 @@ mod tests {
                 let slices = slices(&items);
                 let mut rotation = 0.0;
                 for seed in 0..200 {
-                    let plan = plan_spin(&items, rotation, seed).unwrap();
+                    let plan = plan_spin(&items, rotation, SpinLook::default(), seed).unwrap();
                     assert_eq!(slice_at(&slices, plan.end), Some(plan.winner));
                     assert_eq!(slice_at(&slices, normalize(plan.end)), Some(plan.winner));
                     assert!(edge_distance(&items, &plan) > 0.099);
@@ -127,7 +233,10 @@ mod tests {
             let items = weighted(&vec![1.0; count]);
             let mut thirds = [0u32; 3];
             for seed in 0..3000 {
-                let at = landing(&items, &plan_spin(&items, 0.0, seed).unwrap());
+                let at = landing(
+                    &items,
+                    &plan_spin(&items, 0.0, SpinLook::default(), seed).unwrap(),
+                );
                 thirds[((at - 0.1) / 0.8 * 3.0).clamp(0.0, 2.0) as usize] += 1;
             }
             assert!(thirds.iter().all(|n| *n > 800), "{thirds:?}");
@@ -140,7 +249,9 @@ mod tests {
         let n = 100_000u32;
         let mut wins = [0u32; 5];
         for seed in 0..n {
-            wins[plan_spin(&items, 0.0, seed.into()).unwrap().winner] += 1;
+            wins[plan_spin(&items, 0.0, SpinLook::default(), seed.into())
+                .unwrap()
+                .winner] += 1;
         }
         for (item, won) in items.iter().zip(wins) {
             let share = f64::from(won) / f64::from(n);
@@ -153,33 +264,159 @@ mod tests {
         let mut items = weighted(&[1.0, 0.0, 5.0, -3.0, f64::NAN, f64::INFINITY, 1.0]);
         items[2].enabled = false;
         for seed in 0..20_000 {
-            let plan = plan_spin(&items, 0.0, seed).unwrap();
+            let plan = plan_spin(&items, 0.0, SpinLook::default(), seed).unwrap();
             assert!(matches!(plan.winner, 0 | 6), "{}", plan.winner);
         }
     }
 
     #[test]
     fn nothing_to_win() {
-        assert_eq!(plan_spin(&[], 0.0, 1), None);
-        assert_eq!(plan_spin(&weighted(&[0.0, -1.0, f64::NAN]), 0.0, 1), None);
+        assert_eq!(plan_spin(&[], 0.0, SpinLook::default(), 1), None);
+        assert_eq!(
+            plan_spin(
+                &weighted(&[0.0, -1.0, f64::NAN]),
+                0.0,
+                SpinLook::default(),
+                1
+            ),
+            None
+        );
         let mut off = weighted(&[1.0]);
         off[0].enabled = false;
-        assert_eq!(plan_spin(&off, 0.0, 1), None);
+        assert_eq!(plan_spin(&off, 0.0, SpinLook::default(), 1), None);
+    }
+
+    fn looks() -> impl Iterator<Item = SpinLook> {
+        (2..=20).flat_map(|seconds| {
+            (1..=10).flat_map(move |speed| {
+                (1..=10).map(move |slowdown| SpinLook {
+                    seconds: SpinSeconds::new(seconds).unwrap(),
+                    speed: SpinSpeed::new(speed).unwrap(),
+                    slowdown: Slowdown::new(slowdown).unwrap(),
+                })
+            })
+        })
     }
 
     #[test]
-    fn wheel_only_turns_forward_and_slows_down() {
-        let plan = plan_spin(&weighted(&[1.0; 6]), -200.0, 2).unwrap();
-        assert_eq!(plan.start, 160.0);
-        assert!(plan.end - plan.start >= 360.0 * f64::from(MIN_TURNS));
-        assert_eq!(plan.angle_at(Duration::ZERO), plan.start);
-        assert_eq!(plan.angle_at(plan.duration), plan.end);
-        assert_eq!(plan.angle_at(plan.duration * 2), plan.end);
-        let angles: Vec<f64> = (0..=100)
-            .map(|i| plan.angle_at(plan.duration * i / 100))
+    fn every_setting_lands_exactly_without_a_jump() {
+        for (i, look) in looks().enumerate() {
+            let items = weighted(&vec![1.0; [1, 2, 8, 30, 200][i % 5]]);
+            let plan = plan_spin(&items, i as f64 * 7.3, look, i as u64).unwrap();
+            assert_eq!(slice_at(&slices(&items), plan.end), Some(plan.winner));
+            assert_eq!(plan.duration.as_secs(), u64::from(look.seconds.level()));
+            assert_eq!(plan.angle_at(Duration::ZERO), plan.start);
+            assert_eq!(plan.angle_at(plan.duration), plan.end);
+            assert_eq!(plan.angle_at(plan.duration * 2), plan.end);
+            assert!(plan.speed_up + plan.slow_down <= plan.duration.as_secs_f64() + 1e-9);
+
+            let n = 2000;
+            let step = plan.duration.as_secs_f64() / f64::from(n);
+            let angles: Vec<f64> = (0..=n)
+                .map(|i| plan.angle_at(plan.duration * i / n))
+                .collect();
+            let speeds: Vec<f64> = angles.windows(2).map(|a| (a[1] - a[0]) / step).collect();
+            let top = plan.top_speed();
+            assert!(speeds.iter().all(|v| *v >= 0.0 && *v <= top * 1.000_001));
+            // From rest, and to rest.
+            assert!(speeds[0] < top * 0.001 && speeds[speeds.len() - 1] < top * 0.001);
+            // The steepest part of the shorter ramp has slope 1.5.
+            let most = 1.5 * top * step / plan.speed_up.min(plan.slow_down);
+            for pair in speeds.windows(2) {
+                assert!((pair[1] - pair[0]).abs() <= most * 1.001 + 1e-6, "{look:?}");
+            }
+            let peak = speeds.iter().position(|v| *v > top * 0.999).unwrap();
+            assert!(speeds[..peak].is_sorted());
+            let last = speeds.iter().rposition(|v| *v > top * 0.999).unwrap();
+            assert!(speeds[last..].is_sorted_by(|a, b| a >= b));
+        }
+    }
+
+    #[test]
+    fn the_speed_gives_way_a_little() {
+        let mut normal: f64 = 0.0;
+        for (i, look) in looks().enumerate() {
+            for count in [2, 8, 20, 24, 30, 100] {
+                let items = weighted(&vec![1.0; count]);
+                let plan = plan_spin(&items, 0.0, look, i as u64).unwrap();
+                let (speed_up, slow_down) = look.ramps();
+                let full_speed = f64::from(look.seconds.level()) - (speed_up + slow_down) / 2.0;
+                let wanted = look.top_speed(count);
+                let top = plan.top_speed() / 360.0;
+                let off = top - wanted;
+                // Half a turn, or one where a faster wheel would look wrong.
+                assert!(
+                    off * full_speed < 0.501 && off * full_speed > -1.001,
+                    "{look:?}"
+                );
+                assert!((0.49..1.51).contains(&(top / wanted)), "{count} {look:?}");
+                let turns = (plan.end - plan.start) / 360.0;
+                assert!(turns >= 0.49, "{turns} {count} {look:?}");
+                assert!(plan.slow_down <= slow_down);
+                if look.seconds.level() == 5 && look.speed.level() == 7 && count == 8 {
+                    normal = normal.max((off / wanted).abs());
+                }
+            }
+        }
+        assert!(normal < 0.08, "{normal}");
+    }
+
+    #[test]
+    fn the_direction_stays_clear_at_60_frames() {
+        for (i, look) in looks().enumerate() {
+            for count in [1, 2, 6, 8, 12, 20, 24] {
+                let items = weighted(&vec![1.0; count]);
+                let plan = plan_spin(&items, 0.0, look, i as u64).unwrap();
+                let slice = 360.0 / count as f64;
+                assert!(plan.top_speed() / 60.0 <= slice * 0.501, "{count} {look:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn every_speed_and_slowdown_differs() {
+        for count in [2, 8, 20, 100] {
+            let speeds: Vec<f64> = (1..=10)
+                .map(|n| SpinLook {
+                    speed: SpinSpeed::new(n).unwrap(),
+                    ..SpinLook::default()
+                })
+                .map(|look| look.top_speed(count))
+                .collect();
+            assert!(speeds.windows(2).all(|s| s[1] > s[0] + 0.02), "{speeds:?}");
+        }
+        let slow: Vec<f64> = (1..=10)
+            .map(|n| SpinLook {
+                slowdown: Slowdown::new(n).unwrap(),
+                ..SpinLook::default()
+            })
+            .map(|look| look.ramps().1)
             .collect();
-        let steps: Vec<f64> = angles.windows(2).map(|a| a[1] - a[0]).collect();
-        assert!(steps.iter().all(|s| *s > 0.0));
-        assert!(steps.windows(2).all(|s| s[1] < s[0]));
+        assert!(slow.windows(2).all(|s| s[1] > s[0] + 0.3), "{slow:?}");
+    }
+
+    #[test]
+    fn the_default_is_close_to_five_to_seven_turns() {
+        for seed in 0..200 {
+            let items = weighted(&[1.0; 8]);
+            let plan = plan_spin(&items, 0.0, SpinLook::default(), seed).unwrap();
+            assert!(
+                (6.0..=8.0).contains(&(plan.end / 360.0)),
+                "{}",
+                plan.end / 360.0
+            );
+        }
+    }
+
+    #[test]
+    fn wins_are_fair_whatever_the_settings() {
+        let items = weighted(&[1.0, 2.0, 3.0, 4.0]);
+        for look in looks().step_by(97) {
+            for seed in 0..300 {
+                let plan = plan_spin(&items, 0.0, look, seed).unwrap();
+                let usual = plan_spin(&items, 0.0, SpinLook::default(), seed).unwrap();
+                assert_eq!(plan.winner, usual.winner);
+            }
+        }
     }
 }

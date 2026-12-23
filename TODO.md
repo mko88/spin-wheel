@@ -8,7 +8,6 @@
 - Undo a changed text after a restart
 - Weight editing
 - Animate the list row when an item is removed
-- Spin duration setting
 - Sound
 - Light/dark theme switch and palettes
 - Multiple saved wheels

@@ -5,6 +5,7 @@ use crate::celebration::{CloseDelay, WinEffect, WinLook};
 use crate::color::{Color, next_color};
 use crate::effect::Amount;
 use crate::item::{Font, Item, TextSize, clean_name};
+use crate::spin::{Slowdown, SpinLook, SpinSeconds, SpinSpeed};
 
 const VERSION: u64 = 1;
 
@@ -61,6 +62,7 @@ impl SpinWheel {
             })
             .collect();
         let look = wheel.win_look;
+        let spin = wheel.spin_look;
         let saved = json!({
             "version": VERSION,
             "settings": {
@@ -69,6 +71,9 @@ impl SpinWheel {
                 "amount": look.amount.level(),
                 "closes_by_itself": look.closes_by_itself,
                 "closes_after": look.closes_after.level(),
+                "spin_seconds": spin.seconds.level(),
+                "spin_speed": spin.speed.level(),
+                "spin_slowdown": spin.slowdown.level(),
             },
             "wheel": { "items": items, "removed": removed },
         });
@@ -152,11 +157,28 @@ impl SpinWheel {
                 CloseDelay::new(level(v, CloseDelay::MIN.level(), CloseDelay::MAX.level())?)
             }),
         };
+        let default = SpinLook::default();
+        let spin_look = SpinLook {
+            seconds: reader.field(settings, "spin_seconds", default.seconds, |v| {
+                SpinSeconds::new(level(
+                    v,
+                    SpinSeconds::MIN.level(),
+                    SpinSeconds::MAX.level(),
+                )?)
+            }),
+            speed: reader.field(settings, "spin_speed", default.speed, |v| {
+                SpinSpeed::new(level(v, SpinSpeed::MIN.level(), SpinSpeed::MAX.level())?)
+            }),
+            slowdown: reader.field(settings, "spin_slowdown", default.slowdown, |v| {
+                Slowdown::new(level(v, Slowdown::MIN.level(), Slowdown::MAX.level())?)
+            }),
+        };
 
         let mut wheel = Self {
             next_id: entries.len() as u64,
             after_win,
             win_look,
+            spin_look,
             ..Self::default()
         };
         let mut removals = Vec::new();
@@ -615,6 +637,44 @@ mod tests {
         }
         let w = load(&item("").replace(r#""b""#, r#"" b\n c ""#));
         assert_eq!(names(&w), ["a", "b c"]);
+    }
+
+    #[test]
+    fn spin_settings_survive_and_fall_back_alone() {
+        let look = |seconds, speed, slowdown| SpinLook {
+            seconds: SpinSeconds::new(seconds).unwrap(),
+            speed: SpinSpeed::new(speed).unwrap(),
+            slowdown: Slowdown::new(slowdown).unwrap(),
+        };
+        for i in 0..19 {
+            let look = look(2 + i, 1 + i % 10, 10 - i % 10);
+            let mut w = SpinWheel::default();
+            w.set_spin_look(look);
+            assert_eq!(load(&w.to_json()).spin_look(), look);
+        }
+        let mut w = SpinWheel::with_names(["a"]);
+        w.set_spin_look(look(19, 9, 3));
+        let text = w.to_json();
+        let change = |from: &str, to: &str| {
+            assert!(text.contains(from), "{text}");
+            text.replace(from, to)
+        };
+        let seconds = r#""spin_seconds": 19"#;
+        for (from, key, expected) in [
+            (seconds, "spin_seconds", look(5, 9, 3)),
+            (r#""spin_speed": 9"#, "spin_speed", look(19, 7, 3)),
+            (r#""spin_slowdown": 3"#, "spin_slowdown", look(19, 9, 8)),
+        ] {
+            for unusable in ["null", "2.5", r#""7""#] {
+                let back = repair(&change(from, &format!(r#""{key}": {unusable}"#)));
+                assert_eq!(back.spin_look(), expected);
+            }
+            assert_eq!(load(&change(from, r#""x": 1"#)).spin_look(), expected);
+        }
+        for (level, seconds_read) in [("0", 2), ("500", 20)] {
+            let back = load(&change(seconds, &format!(r#""spin_seconds": {level}"#)));
+            assert_eq!(back.spin_look(), look(seconds_read, 9, 3));
+        }
     }
 
     #[test]
