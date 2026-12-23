@@ -44,13 +44,13 @@ the app shows an error message and closes.
 - **Preview** (in Settings): plays the current effect and pop-up without
   spinning. The result does not change, and the pop-up closes by itself. An
   automatic removal waits until it has closed.
+- **Undo**, **Redo** and **Reset** are the three icons below the list.
 - **Undo**: takes back the last removal or changed text, or cancels a removal
   that is about to happen. A removed item comes back with its colour, font
   and text size.
-  The line below the buttons says what it will do. Press it again for earlier
-  steps.
-- **Redo**: does again what undo took back. The line below the buttons says
-  what it will do. Removing, adding or changing an item, or a reset, clears it.
+  Point at the button to see what it will do. Press it again for earlier steps.
+- **Redo**: does again what undo took back. Point at the button to see what it
+  will do. Removing, adding or changing an item, or a reset, clears it.
   If the winner is about to be removed, redoing a removal removes it at once.
 - **Reset**: brings back all items removed after a win. Items removed with
   **×** stay removed, and added items stay.

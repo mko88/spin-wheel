@@ -266,7 +266,7 @@ impl App {
         window.set_rest_angle(view.angle(&wheel, now) as f32);
         window.set_winner_path(winner_path(&view, &wheel, now));
         show_state(&window, &wheel, now);
-        self.show_texts(&window, &wheel, now);
+        self.show_big_text(&window, &wheel, now);
         self.schedule(&wheel, now);
     }
 
@@ -329,8 +329,8 @@ impl App {
         }
     }
 
-    /// Texts with a fixed amount of room.
-    fn show_texts(&self, window: &AppWindow, wheel: &SpinWheel, now: Duration) {
+    /// Fits the name of the winner into the wheel.
+    fn show_big_text(&self, window: &AppWindow, wheel: &SpinWheel, now: Duration) {
         if let Some(big) = wheel.big_result(now) {
             let asking = !big.preview && wheel.winner_status() == Some(WinnerStatus::Asking);
             let (width, height) = (window.get_wheel_width(), window.get_wheel_height());
@@ -344,27 +344,6 @@ impl App {
             let face = face(big.item, WINNER_WEIGHT);
             let fit = self.fitter.fit_box(&big.item.name, &face, room, most, 24.0);
             window.set_big_text(fitted(&fit));
-        }
-        let face = |weight| Face {
-            family: String::new(),
-            weight,
-            italic: false,
-        };
-        let width = window.get_panel_room();
-        for (action, change, set) in [
-            (
-                "Undo",
-                wheel.undo_change(),
-                AppWindow::set_undo_text as fn(&_, _),
-            ),
-            ("Redo", wheel.redo_change(), AppWindow::set_redo_text),
-        ] {
-            let text = change.map(|c| format!("{action}: {}", describe(c)));
-            let text = text.unwrap_or_default();
-            let fit = self
-                .fitter
-                .fit_box(&text, &face(400), (width, 34.0), 13.0, 9.0);
-            set(window, fitted(&fit));
         }
     }
 
@@ -991,11 +970,13 @@ mod tests {
     use std::ops::ControlFlow;
     use std::path::Path;
 
-    use i_slint_core::accessibility::AccessibleStringProperty;
+    use i_slint_core::accessibility::{AccessibilityAction, AccessibleStringProperty};
     use i_slint_core::item_tree::{ItemRc, ItemTreeVTable, ParentItemTraversalMode};
     use i_slint_core::items::{
-        Clip, ComplexText, ImageItem, ItemVTable, Path as PathItem, SimpleText, TextInput,
+        AccessibleRole, Clip, ComplexText, ImageItem, ItemVTable, Path as PathItem, SimpleText,
+        TextInput,
     };
+    use i_slint_core::window::PopupWindowLocation;
     use slint::platform::{Key, WindowEvent};
     use tempfile::tempdir;
     use vtable::{HasStaticVTable, VRcMapped};
@@ -1712,35 +1693,210 @@ mod tests {
         }
     }
 
-    #[test]
-    fn undo_texts_fit_the_panel() {
-        for font in FONTS {
-            for name in &long_names() {
-                let (window, app) = open_with_names(&[name, "b"], font);
-                resize(&window, (680.0, 520.0));
-                window.invoke_remove_item(0);
-                settle();
-                let texts = visible_texts(&window);
-                let undo = texts
-                    .iter()
-                    .find(|i| text_of(i).starts_with("Undo:"))
-                    .unwrap();
-                assert_eq!(
-                    letters(&text_of(undo)),
-                    letters(&format!("Undo:restore{name}"))
-                );
-                let place = bounds(undo);
-                assert!(
-                    place.right <= 644.0 && place.bottom - place.top <= 35.0,
-                    "{place:?}"
-                );
-                drop(app);
+    fn list_names(app: &App) -> String {
+        item_names(app).join(" ")
+    }
+
+    fn label_of(item: &ItemRc) -> SharedString {
+        let label = item.accessible_string_property(AccessibleStringProperty::Label);
+        label.unwrap_or_default()
+    }
+
+    fn is_enabled(item: &ItemRc) -> bool {
+        let enabled = item.accessible_string_property(AccessibleStringProperty::Enabled);
+        enabled.unwrap() == "true"
+    }
+
+    /// The button whose screen reader label starts with `start`.
+    fn button(window: &AppWindow, start: &str) -> ItemRc {
+        let found = RefCell::new(Vec::new());
+        let root = WindowInner::from_pub(window.window()).component();
+        ItemRc::new_root(root).visit_descendants(|item| {
+            if item.accessible_role() == AccessibleRole::Button && label_of(item).starts_with(start)
+            {
+                found.borrow_mut().push(item.clone());
             }
+            ControlFlow::<()>::Continue(())
+        });
+        let mut found = found.into_inner();
+        assert_eq!(found.len(), 1, "{start}");
+        found.remove(0)
+    }
+
+    /// Text and place of the open tooltip.
+    fn tooltip(window: &AppWindow) -> Option<(String, Bounds)> {
+        let inner = WindowInner::from_pub(window.window());
+        let popups = inner.active_popups();
+        let popup = popups.first()?;
+        let PopupWindowLocation::ChildWindow(at) = popup.location else {
+            panic!("own window");
+        };
+        let mut text = String::new();
+        let root = ItemRc::new_root(popup.component.clone());
+        let size = root.geometry().size;
+        root.visit_descendants(|item| {
+            text.push_str(&text_of(item));
+            ControlFlow::<()>::Continue(())
+        });
+        let place = Bounds {
+            left: at.x,
+            right: at.x + size.width,
+            top: at.y,
+            bottom: at.y + size.height,
+        };
+        Some((text, place))
+    }
+
+    /// Rests the pointer on a button until its tooltip is open.
+    fn point_at(window: &AppWindow, button: &ItemRc) {
+        let place = bounds(button);
+        let position = slint::LogicalPosition::new(
+            (place.left + place.right) / 2.0,
+            (place.top + place.bottom) / 2.0,
+        );
+        window
+            .window()
+            .dispatch_event(WindowEvent::PointerMoved { position });
+        i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(600));
+        settle();
+    }
+
+    #[test]
+    fn undo_redo_and_reset_are_one_row_of_icons() {
+        let (window, _app) = open();
+        resize(&window, (680.0, 520.0));
+        let row = ["Undo", "Redo", "Reset"].map(|b| bounds(&button(&window, b)));
+        for pair in row.windows(2) {
+            assert!(pair[0].right < pair[1].left && pair[0].top == pair[1].top);
+        }
+        for button in &row {
+            assert_eq!(button.right - button.left, 48.0);
+        }
+        let below = bounds(&button(&window, "Settings"));
+        // The spacing of the panel, with nothing in between.
+        assert_eq!(below.top - row[0].bottom, 12.0);
+        for text in ["Undo", "Redo", "Reset"] {
+            assert_eq!(count_text(&window, text), 0);
         }
     }
 
-    fn list_names(app: &App) -> String {
-        item_names(app).join(" ")
+    #[test]
+    fn button_icons_differ_and_look_disabled() {
+        let (window, _app) = open();
+        let icon = |name: &str| {
+            let place = bounds(&button(&window, name));
+            let mut images = all::<ImageItem>(&window);
+            images.retain(|(item, _)| {
+                let icon = bounds(item);
+                icon.left >= place.left
+                    && icon.right <= place.right
+                    && icon.top >= place.top
+                    && icon.bottom <= place.bottom
+            });
+            assert_eq!(images.len(), 1, "{name}");
+            let image = images[0].1.as_pin_ref();
+            assert!(image.width().0 >= 20.0 && image.height().0 >= 20.0);
+            let pixels = image.source().to_rgba8().unwrap();
+            (pixels.as_bytes().to_vec(), image.colorize().color())
+        };
+        let icons = ["Undo", "Redo", "Reset"].map(icon);
+        assert!(icons[0].0 != icons[1].0 && icons[1].0 != icons[2].0 && icons[0].0 != icons[2].0);
+        assert_ne!(icons[0].1.alpha(), 0);
+        window.invoke_remove_item(0);
+        settle();
+        assert_ne!(icon("Undo").1, icons[0].1);
+        assert_eq!(icon("Redo").1, icons[1].1);
+    }
+
+    #[test]
+    fn button_labels_say_what_happens() {
+        let (window, app) = open();
+        let label = |name: &str| label_of(&button(&window, name));
+        let enabled = |name: &str| is_enabled(&button(&window, name));
+        assert_eq!(label("Undo"), "Undo (Ctrl+Z)");
+        assert_eq!(label("Redo"), "Redo (Ctrl+Y)");
+        assert!(!enabled("Undo") && !enabled("Redo") && !enabled("Reset"));
+        win(&app, AfterWin::Remove);
+        remove_now(&app);
+        let name = window.get_undo_label();
+        assert!(name.starts_with("restore "));
+        assert_eq!(label("Undo"), format!("Undo: {name} (Ctrl+Z)"));
+        assert!(enabled("Undo") && !enabled("Redo") && enabled("Reset"));
+        assert!(label("Reset").contains("all items removed after a win"));
+        button(&window, "Undo").accessible_action(&AccessibilityAction::Default);
+        settle();
+        let name = name.replace("restore", "remove");
+        assert_eq!(label("Redo"), format!("Redo: {name} (Ctrl+Y)"));
+        assert!(enabled("Redo") && !enabled("Undo") && !enabled("Reset"));
+    }
+
+    #[test]
+    fn icon_buttons_work_with_the_keyboard() {
+        let (window, app) = open();
+        win(&app, AfterWin::Remove);
+        remove_now(&app);
+        window.invoke_remove_item(0);
+        window.invoke_undo();
+        settle();
+        let focused = |name: &str| {
+            let inner = WindowInner::from_pub(window.window());
+            let item = inner.focus_item.borrow().upgrade();
+            item.is_some_and(|i| {
+                let (button, focus) = (bounds(&button(&window, name)), bounds(&i));
+                focus.left == button.left && focus.top == button.top
+            })
+        };
+        tab_to(&window, || focused("Undo"));
+        press(&window, Key::Tab);
+        assert!(focused("Redo"));
+        press(&window, Key::Tab);
+        assert!(focused("Reset"));
+        let count = item_names(&app).len();
+        press(&window, " ");
+        assert_eq!(item_names(&app).len(), count + 1);
+        assert_ne!(app.wheel.borrow().state(), SpinState::Spinning);
+        // Back on the wheel, not on a disabled button.
+        assert_space_spins(&window, &app);
+    }
+
+    #[test]
+    fn tooltips_say_what_happens_and_stay_in_the_window() {
+        for name in &long_names() {
+            let (window, app) = open_with_names(&[name, "b"], FONTS[0]);
+            resize(&window, (680.0, 520.0));
+            assert!(tooltip(&window).is_none());
+            point_at(&window, &button(&window, "Undo"));
+            assert_eq!(tooltip(&window).unwrap().0, "Undo (Ctrl+Z)");
+            window.invoke_remove_item(0);
+            settle();
+            let undo = button(&window, "Undo");
+            for (button, text) in [
+                (&undo, format!("Undo: restore {name} (Ctrl+Z)")),
+                (&button(&window, "Redo"), "Redo (Ctrl+Y)".into()),
+                (
+                    &button(&window, "Reset"),
+                    label_of(&button(&window, "Reset")).into(),
+                ),
+                (&undo, format!("Undo: restore {name} (Ctrl+Z)")),
+            ] {
+                point_at(&window, button);
+                let (shown, place) = tooltip(&window).unwrap();
+                assert_eq!(shown, text);
+                assert!(place.left >= 0.0 && place.right <= 680.0, "{place:?}");
+                assert!(place.top >= 0.0 && place.bottom <= 520.0, "{place:?}");
+                assert!(place.right - place.left > 80.0);
+                // 256 characters need several lines.
+                let least = if shown.contains(name) { 60.0 } else { 25.0 };
+                assert!(place.bottom - place.top > least, "{place:?}");
+            }
+            // It does not take the click.
+            let place = bounds(&undo);
+            click(&window, place.left + 24.0, place.top + 10.0);
+            assert_eq!(item_names(&app).len(), 2);
+            click(&window, 5.0, 515.0);
+            i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(600));
+            assert!(tooltip(&window).is_none());
+        }
     }
 
     #[test]
@@ -1777,11 +1933,11 @@ mod tests {
             ..styled
         };
         assert_eq!(app.wheel.borrow().items()[1], expected);
-        assert_eq!(count_text(&window, "Undo: change text to Sushi"), 1);
+        assert_eq!(window.get_undo_label(), "change text to Sushi");
         press_with(&window, &[Key::Control], "z");
         assert_eq!(item_names(&app)[1], "Sushi");
         assert_eq!(window.get_edit_text(), "Sushi");
-        assert_eq!(count_text(&window, "Redo: change text to krzy x"), 1);
+        assert_eq!(window.get_redo_label(), "change text to krzy x");
         assert_space_spins(&window, &app);
         // Open, but nothing can be changed.
         assert_eq!(window.get_open_row(), 1);
@@ -2077,7 +2233,7 @@ mod tests {
     #[test]
     fn opening_the_last_row_scrolls_once_exactly_to_the_end() {
         // Where the open row fits.
-        for height in (600..=860).step_by(20) {
+        for height in (560..=820).step_by(20) {
             for other in [None, Some(0), Some(6)] {
                 let (window, _app) = open();
                 resize(&window, (800.0, height as f32));

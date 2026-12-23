@@ -220,6 +220,26 @@ component Message {
     }
 }
 
+// A button with only an icon, in the colour of the button texts.
+component IconButton inherits Button {
+    // For the pointer and for screen readers.
+    in property <string> tip;
+    width: 48px;
+    colorize-icon: true;
+    accessible-label: root.tip;
+    Tooltip {
+        VerticalLayout {
+            padding: 8px;
+            Text {
+                width: min(280px, self.preferred-width);
+                text: root.tip;
+                color: Palette.foreground;
+                wrap: word-wrap;
+            }
+        }
+    }
+}
+
 component SettingRow {
     in property <string> label;
     in property <[string]> model;
@@ -624,10 +644,8 @@ export component AppWindow inherits Window {
     in property <bool> can-reset;
     // What it would do.
     in property <string> undo-label;
-    in property <FittedText> undo-text;
     in property <bool> can-redo;
     in property <string> redo-label;
-    in property <FittedText> redo-text;
     in property <[string]> after-win-labels;
     in-out property <int> after-win;
     in property <[string]> effect-labels;
@@ -1400,42 +1418,31 @@ export component AppWindow inherits Window {
                     }
                     HorizontalLayout {
                         spacing: 8px;
-                        undo-button := Button {
-                            horizontal-stretch: 1;
-                            text: "Undo";
+                        alignment: start;
+                        undo-button := IconButton {
+                            icon: @image-url("icons/undo.svg");
                             enabled: root.can-undo;
-                            accessible-label: root.undo-label == "" ? "Undo" : "Undo, " + root.undo-label;
+                            tip: root.undo-label == "" ? "Undo (Ctrl+Z)" : "Undo: " + root.undo-label + " (Ctrl+Z)";
                             clicked => {
                                 root.start-undo();
                             }
                         }
-                        Button {
-                            horizontal-stretch: 1;
-                            text: "Redo";
+                        IconButton {
+                            icon: @image-url("icons/redo.svg");
                             enabled: root.can-redo;
-                            accessible-label: root.redo-label == "" ? "Redo" : "Redo, " + root.redo-label;
+                            tip: root.redo-label == "" ? "Redo (Ctrl+Y)" : "Redo: " + root.redo-label + " (Ctrl+Y)";
                             clicked => {
                                 root.start-redo();
                             }
                         }
-                        Button {
-                            horizontal-stretch: 1;
-                            text: "Reset";
+                        IconButton {
+                            icon: @image-url("icons/reset.svg");
                             enabled: root.can-reset;
-                            accessible-label: "Reset, puts back items removed after a win";
+                            tip: "Reset: bring back all items removed after a win";
                             clicked => {
                                 root.focus-main();
                                 root.reset();
                             }
-                        }
-                    }
-                    VerticalLayout {
-                        spacing: 2px;
-                        for line in [root.undo-text, root.redo-text]: Text {
-                            min-height: 17px;
-                            text: line.text;
-                            font-size: line.size * 1px;
-                            color: Palette.foreground;
                         }
                     }
                     HorizontalLayout {
