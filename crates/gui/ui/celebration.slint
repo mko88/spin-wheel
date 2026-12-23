@@ -1,4 +1,5 @@
-import { Button, Palette } from "std-widgets.slint";
+import { Button } from "std-widgets.slint";
+import { ItemView } from "wheel.slint";
 
 // Draws one path per layer. Takes no input.
 export component EffectOverlay {
@@ -22,16 +23,15 @@ export component EffectOverlay {
 }
 
 export component BigResult {
-    in property <string> name;
+    in property <ItemView> item;
     in property <string> caption;
-    in property <color> fill;
-    in property <color> ink;
     in property <bool> asking;
     in property <float> scale: 1;
     callback keep();
     callback remove();
     callback dismiss();
 
+    private property <int> weight: root.item.weight > 0 ? root.item.weight : 700;
     private property <length> room: max(80px, min(root.width - 32px, 960px) - 64px);
     private property <length> largest: clamp(root.height * 0.2, 36px, 110px);
     // Font size at which the name fills one line.
@@ -44,9 +44,11 @@ export component BigResult {
         x: 0;
         y: 0;
         visible: false;
-        text: root.name;
+        text: root.item.name;
         font-size: 100px;
-        font-weight: 700;
+        font-family: root.item.family;
+        font-weight: root.weight;
+        font-italic: root.item.italic;
     }
 
     TouchArea {
@@ -61,10 +63,10 @@ export component BigResult {
         width: 64px + (root.wraps ? root.room : clamp(measure.preferred-width * (root.size / 100px) + 4px, min(200px, root.room), root.room));
         height: min(content.preferred-height, root.height);
         transform-scale: root.scale;
-        background: root.fill;
+        background: root.item.fill;
         border-radius: 20px;
         border-width: 4px;
-        border-color: root.ink;
+        border-color: root.item.ink;
         drop-shadow-blur: 32px;
         drop-shadow-offset-y: 6px;
         drop-shadow-color: #00000080;
@@ -76,22 +78,24 @@ export component BigResult {
             spacing: 8px;
             Text {
                 text: root.caption;
-                color: root.ink;
+                color: root.item.ink;
                 font-size: 16px;
                 horizontal-alignment: center;
                 overflow: elide;
             }
             Text {
-                text: root.name;
-                color: root.ink;
+                text: root.item.name;
+                color: root.item.ink;
                 font-size: root.size;
-                font-weight: 700;
+                font-family: root.item.family;
+                font-weight: root.weight;
+                font-italic: root.item.italic;
                 horizontal-alignment: center;
                 vertical-alignment: center;
                 wrap: root.wraps ? word-wrap : no-wrap;
                 overflow: elide;
                 max-height: root.wraps ? root.size * 4.2 : root.size * 1.6;
-                accessible-label: root.caption + ": " + root.name;
+                accessible-label: root.caption + ": " + root.item.name;
             }
             if root.asking: HorizontalLayout {
                 alignment: center;

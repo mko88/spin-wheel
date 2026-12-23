@@ -1,12 +1,13 @@
 # Later milestones
 
-- Next: save items and settings, including "After a win" and the
-  win look (atomic writes)
+- Next: save items and settings, including item styles, "After a
+  win" and the win look (atomic writes)
 - Items: edit, reorder, disable, bulk paste
-- Weight and colour editing
+- Weight editing
 - Spin duration setting
 - Sound
 - Light/dark theme switch and palettes
 - Multiple saved wheels
 - Winner history
-- Custom exe and window icon
+- Custom exe and window icon, and an exe manifest for modern-looking native
+  dialogs

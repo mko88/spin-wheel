@@ -1,13 +1,8 @@
 import { AboutSlint, Button, CheckBox, ComboBox, HorizontalBox, LineEdit, ListView, VerticalBox, Palette } from "std-widgets.slint";
-import { Wheel, SliceView } from "wheel.slint";
+import { ItemView, SliceView, Wheel } from "wheel.slint";
 import { BigResult, EffectOverlay } from "celebration.slint";
 
 export { SliceView }
-
-export struct ItemView {
-    name: string,
-    fill: color,
-}
 
 export enum ResultKind {
     none,
@@ -26,6 +21,12 @@ global Captions {
     pure public function winner(result: ResultKind) -> string {
         result == ResultKind.removing ? "Winner · removing…" : result == ResultKind.removed ? "Winner · removed" : "Winner"
     }
+}
+
+struct SwatchView {
+    fill: color,
+    ink: color,
+    name: string,
 }
 
 component AboutDialog inherits PopupWindow {
@@ -104,9 +105,7 @@ component ResultBar {
     in property <ResultKind> result;
     in property <bool> spinning;
     in property <bool> can-spin;
-    in property <string> name;
-    in property <color> fill;
-    in property <color> ink;
+    in property <ItemView> winner;
     in property <bool> show-undo;
     in property <bool> can-undo;
     in property <string> undo-name;
@@ -131,7 +130,7 @@ component ResultBar {
         }
         if root.result != ResultKind.none: Rectangle {
             min-width: 110px;
-            background: root.fill;
+            background: root.winner.fill;
             border-radius: 12px;
             VerticalLayout {
                 padding: 8px;
@@ -140,19 +139,21 @@ component ResultBar {
                 alignment: center;
                 Text {
                     text: Captions.winner(root.result);
-                    color: root.ink;
+                    color: root.winner.ink;
                     font-size: 12px;
                     horizontal-alignment: center;
                     overflow: elide;
                 }
                 Text {
-                    text: root.name;
-                    color: root.ink;
+                    text: root.winner.name;
+                    color: root.winner.ink;
                     font-size: 24px;
-                    font-weight: 700;
+                    font-family: root.winner.family;
+                    font-weight: root.winner.weight > 0 ? root.winner.weight : 700;
+                    font-italic: root.winner.italic;
                     horizontal-alignment: center;
                     overflow: elide;
-                    accessible-label: "Winner: " + root.name;
+                    accessible-label: "Winner: " + root.winner.name;
                 }
             }
         }
@@ -209,9 +210,9 @@ component SettingRow {
 }
 
 component ItemRow {
-    in property <string> name;
-    in property <color> fill;
+    in property <ItemView> item;
     in property <bool> enabled;
+    callback style();
     callback remove();
 
     HorizontalLayout {
@@ -224,13 +225,16 @@ component ItemRow {
                 width: 16px;
                 height: 16px;
                 border-radius: 4px;
-                background: root.fill;
+                background: root.item.fill;
             }
         }
         Text {
-            text: root.name;
+            text: root.item.name;
             color: Palette.foreground;
             font-size: 14px;
+            font-family: root.item.family;
+            font-weight: root.item.weight > 0 ? root.item.weight : 400;
+            font-italic: root.item.italic;
             vertical-alignment: center;
             overflow: elide;
             min-width: 0px;
@@ -239,13 +243,80 @@ component ItemRow {
         VerticalLayout {
             alignment: center;
             Button {
+                text: "Style";
+                enabled: root.enabled;
+                accessible-label: "Style " + root.item.name;
+                clicked => {
+                    root.style();
+                }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            Button {
                 text: "×";
                 enabled: root.enabled;
-                accessible-label: "Remove " + root.name;
+                accessible-label: "Remove " + root.item.name;
                 clicked => {
                     root.remove();
                 }
             }
+        }
+    }
+}
+
+component Swatch {
+    in property <string> name;
+    in property <color> fill;
+    in property <color> ink;
+    in property <bool> selected;
+    in property <bool> enabled;
+    callback clicked();
+
+    height: 32px;
+    horizontal-stretch: 1;
+    accessible-role: button;
+    accessible-label: root.name;
+    accessible-enabled: root.enabled;
+    accessible-checkable: true;
+    accessible-checked: root.selected;
+    accessible-action-default => {
+        root.activate();
+    }
+
+    function activate() {
+        if root.enabled {
+            root.clicked();
+        }
+    }
+
+    Rectangle {
+        background: root.fill;
+        opacity: root.enabled ? 1 : 0.5;
+        border-radius: 6px;
+        border-width: focus.has-focus ? 3px : 0px;
+        border-color: Palette.foreground;
+        if root.selected: Text {
+            text: "✓";
+            color: root.ink;
+            font-size: 16px;
+        }
+    }
+    TouchArea {
+        enabled: root.enabled;
+        clicked => {
+            root.activate();
+        }
+    }
+    focus := FocusScope {
+        enabled: root.enabled;
+        focus-on-click: false;
+        key-pressed(event) => {
+            if event.text == Key.Space || event.text == Key.Return {
+                root.activate();
+                return accept;
+            }
+            return reject;
         }
     }
 }
@@ -274,12 +345,13 @@ export component AppWindow inherits Window {
     in property <[color]> effect-colors;
     in property <bool> big-result;
     in property <bool> big-preview;
-    in property <string> big-name;
-    in property <color> big-fill;
-    in property <color> big-ink;
-    in property <string> winner-name;
-    in property <color> winner-fill;
-    in property <color> winner-ink;
+    in property <ItemView> big-item;
+    in property <ItemView> winner;
+    in property <[SwatchView]> swatches;
+    in property <bool> styling;
+    in property <ItemView> styled;
+    in property <bool> styled-by-user;
+    in property <string> styled-font;
     in property <string> winner-path;
 
     pure callback frame-angle(duration) -> float;
@@ -287,6 +359,12 @@ export component AppWindow inherits Window {
     callback spin();
     callback add-item(string) -> bool;
     callback remove-item(int);
+    callback style-item(int);
+    callback close-style();
+    callback swatch-clicked(int);
+    callback choose-color();
+    callback choose-font();
+    callback clear-style();
     callback after-win-selected(int);
     // Effect, amount, big result.
     callback win-look-changed(int, int, bool);
@@ -430,9 +508,7 @@ export component AppWindow inherits Window {
                         result: root.result;
                         spinning: root.spinning;
                         can-spin: root.can-spin;
-                        name: root.winner-name;
-                        fill: root.winner-fill;
-                        ink: root.winner-ink;
+                        winner: root.winner;
                         show-undo: root.full-screen;
                         can-undo: root.can-undo;
                         undo-name: root.undo-name;
@@ -462,10 +538,8 @@ export component AppWindow inherits Window {
                     y: 0;
                     width: parent.width;
                     height: wheel.height;
-                    name: root.big-name;
+                    item: root.big-item;
                     caption: root.big-preview ? "Preview" : Captions.winner(root.result);
-                    fill: root.big-fill;
-                    ink: root.big-ink;
                     asking: !root.big-preview && root.result == ResultKind.asking;
                     scale: root.animating ? root.big-scale(animation-tick()) : 1;
                     keep => {
@@ -492,7 +566,7 @@ export component AppWindow inherits Window {
                     Rectangle {
                         vertical-stretch: 1;
                         VerticalLayout {
-                            visible: root.page == PanelPage.items;
+                            visible: root.page == PanelPage.items && !root.styling;
                             spacing: 12px;
                             Text {
                                 text: "Items (" + root.items.length + ")";
@@ -521,13 +595,65 @@ export component AppWindow inherits Window {
                                 vertical-stretch: 1;
                                 for item[index] in root.items: ItemRow {
                                     height: root.row-height;
-                                    name: item.name;
-                                    fill: item.fill;
+                                    item: item;
                                     enabled: root.can-edit;
+                                    style => {
+                                        scope.focus();
+                                        root.style-item(index);
+                                    }
                                     remove => {
                                         scope.focus();
                                         root.remove-item(index);
                                     }
+                                }
+                            }
+                        }
+
+                        VerticalLayout {
+                            visible: root.page == PanelPage.items && root.styling;
+                            alignment: start;
+                            spacing: 12px;
+                            Text {
+                                text: "Style: " + root.styled.name;
+                                color: Palette.foreground;
+                                font-size: 16px;
+                                font-weight: 600;
+                                overflow: elide;
+                            }
+                            for row in 2: HorizontalLayout {
+                                spacing: 8px;
+                                for column in 6: Swatch {
+                                    private property <int> index: row * 6 + column;
+                                    name: root.swatches[self.index].name;
+                                    fill: root.swatches[self.index].fill;
+                                    ink: root.swatches[self.index].ink;
+                                    selected: self.fill == root.styled.fill;
+                                    enabled: root.can-edit;
+                                    clicked => {
+                                        root.swatch-clicked(self.index);
+                                    }
+                                }
+                            }
+                            Button {
+                                text: "More colours…";
+                                enabled: root.can-edit;
+                                clicked => {
+                                    root.choose-color();
+                                }
+                            }
+                            Button {
+                                text: "Font: " + root.styled-font;
+                                enabled: root.can-edit;
+                                clicked => {
+                                    root.choose-font();
+                                }
+                            }
+                            Button {
+                                text: "Use defaults";
+                                enabled: root.can-edit && root.styled-by-user;
+                                clicked => {
+                                    scope.focus();
+                                    root.clear-style();
                                 }
                             }
                         }
@@ -607,10 +733,14 @@ export component AppWindow inherits Window {
                         spacing: 8px;
                         Button {
                             horizontal-stretch: 1;
-                            text: root.page == PanelPage.items ? "Settings" : "Items";
+                            text: root.page == PanelPage.items && !root.styling ? "Settings" : "Items";
                             clicked => {
                                 scope.focus();
-                                root.page = root.page == PanelPage.items ? PanelPage.settings : PanelPage.items;
+                                if root.styling {
+                                    root.close-style();
+                                } else {
+                                    root.page = root.page == PanelPage.items ? PanelPage.settings : PanelPage.items;
+                                }
                             }
                         }
                         Button {

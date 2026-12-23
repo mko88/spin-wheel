@@ -30,7 +30,7 @@ the app shows an error message and closes.
 - **Preview** (in Settings): plays the current effect and pop-up without
   spinning. The result does not change, and the pop-up closes by itself.
 - **Undo**: brings back the last removed item, or cancels a removal that is
-  about to happen. The text next to the button names the item. Press it again
+  about to happen. Colour and font come back too. The text next to the button names the item. Press it again
   for earlier removals.
 - **Reset**: brings back all items removed after a win. Items removed with
   **×** stay removed, and added items stay.
@@ -38,9 +38,19 @@ the app shows an error message and closes.
 - **Add an item**: type a name in the box on the right, then press Enter or
   **Add**.
 - **Remove an item**: press **×** next to it.
-- An item may change colour after another is removed or restored, so
-  that touching slices differ.
-- Items cannot be changed, restored or reset while the wheel is spinning.
+- **Style an item**: press **Style** next to it. Changes show on the wheel at
+  once.
+  - Pick one of the colours, or **More colours…** for any other.
+  - **Font** opens the Windows font dialog. The font is used on the wheel, in
+    the list and for the result. The size is always chosen for you. If a font
+    is missing, the normal one is used.
+  - **Use defaults** goes back to an automatic colour and the normal font.
+  - Narrow and wide versions of a font, such as Arial Narrow, are shown at
+    normal width.
+- An item with an automatic colour may change colour when others change, so
+  that touching slices differ. A colour you picked never changes; two of them
+  may match side by side.
+- Items cannot be changed, styled, restored or reset while the wheel is spinning.
 - Adding an item, or removing one with **×**, clears the shown result. If the
   winner is about to be removed, it is removed at once.
 - Changing **After a win** also applies to the winner shown, unless you have

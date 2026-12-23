@@ -1,14 +1,23 @@
 import { Palette } from "std-widgets.slint";
 
+export struct ItemView {
+    name: string,
+    fill: color,
+    ink: color,
+    // Empty for the app font.
+    family: string,
+    // 0 for the default of the place it is shown.
+    weight: int,
+    italic: bool,
+}
+
 export struct SliceView {
     // SVG path in a 200x200 viewbox centred on the origin.
     path: string,
     // Degrees.
     mid: float,
     sweep: float,
-    label: string,
-    fill: color,
-    ink: color,
+    item: ItemView,
 }
 
 component SliceShape inherits Path {
@@ -32,10 +41,12 @@ component SliceLabel {
     if root.arc >= 12px: Text {
         x: root.radius + root.inner;
         width: root.radius * 0.94 - root.inner;
-        text: root.slice.label;
-        color: root.slice.ink;
+        text: root.slice.item.name;
+        color: root.slice.item.ink;
         font-size: root.size;
-        font-weight: 600;
+        font-family: root.slice.item.family;
+        font-weight: root.slice.item.weight > 0 ? root.slice.item.weight : 600;
+        font-italic: root.slice.item.italic;
         horizontal-alignment: right;
         vertical-alignment: center;
         overflow: elide;
@@ -91,7 +102,7 @@ export component Wheel {
             width: root.disc-size;
             height: root.disc-size;
             commands: slice.path;
-            fill: slice.fill;
+            fill: slice.item.fill;
             stroke: #ffffff;
             stroke-width: root.slices.length < 2 ? 0px : min(1.5px, slice.sweep * 0.0174533 * root.radius * 0.08);
         }

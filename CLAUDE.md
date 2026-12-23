@@ -21,8 +21,8 @@ The UI must be replaceable without rewriting logic.
 
 - Core owns items and validation, add/remove, whether a spin or edit is
   allowed, winner selection, spin plan, angle at a given time, spin state,
-  result, what happens after a win, undo and reset, win look, big result and
-  effect particles. `SpinWheel` is its entry point.
+  result, what happens after a win, undo and reset, item colours and fonts, win
+  look, big result and effect particles. `SpinWheel` is its entry point.
 - Core has no Slint, windowing, Windows-only or filesystem dependency, and its
   API uses plain Rust types only.
 - The caller passes in time (`now`) and randomness (`seed`). Core never reads
@@ -37,6 +37,9 @@ The UI must be replaceable without rewriting logic.
 - Core must compile for `wasm32-unknown-unknown`; `-Full` checks it.
 - `crates/gui` maps input to core calls and core state to drawing. Path
   building and fonts live there; slice angles come from core.
+- Native dialogs live in `crates/gui/src/dialogs.rs`, on their own thread with
+  the app window as owner; on the UI thread winit would hold back redraws. The
+  result goes to the item by id, which may be gone by then.
 - No trait/plugin layer, FFI or wasm bindings for hypothetical UIs.
 
 ## Renderer

@@ -9,8 +9,8 @@ pub fn report(error: &slint::PlatformError) {
 
 #[cfg(windows)]
 fn show(message: &str) {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW};
-    use windows_sys::w;
+    use windows::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW};
+    use windows::core::{PCWSTR, w};
 
     let text: Vec<u16> = message
         .replace('\0', " ")
@@ -20,8 +20,8 @@ fn show(message: &str) {
     // SAFETY: both strings are NUL-terminated and outlive the call.
     unsafe {
         MessageBoxW(
-            std::ptr::null_mut(),
-            text.as_ptr(),
+            None,
+            PCWSTR(text.as_ptr()),
             w!("Spin Wheel"),
             MB_OK | MB_ICONERROR,
         );

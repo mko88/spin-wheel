@@ -1,17 +1,18 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+mod dialogs;
 mod path;
 mod startup_error;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::process::ExitCode;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant};
 
 use slint::{ComponentHandle, ModelRc, SharedString, Timer, TimerMode, VecModel};
 use spin_wheel_core::{
-    AfterWin, Amount, Color, Item, SpinState, SpinWheel, Stage, WinEffect, WinLook, WinnerStatus,
-    is_valid_name,
+    AfterWin, Amount, Color, Font, Item, PALETTE, SpinState, SpinWheel, Stage, WinEffect, WinLook,
+    WinnerStatus, is_valid_name,
 };
 
 slint::include_modules!();
@@ -39,6 +40,21 @@ const AFTER_WIN: [(AfterWin, &str); 3] = [
     (AfterWin::Keep, "Keep item"),
     (AfterWin::Remove, "Remove item"),
 ];
+/// Names of the `PALETTE` colours.
+const COLOR_NAMES: [&str; PALETTE.len()] = [
+    "Red",
+    "Amber",
+    "Green",
+    "Blue",
+    "Purple",
+    "Orange",
+    "Turquoise",
+    "Pink",
+    "Lime",
+    "Indigo",
+    "Yellow",
+    "Teal",
+];
 const SAMPLES: [&str; 8] = [
     "Pizza", "Sushi", "Tacos", "Ramen", "Burgers", "Curry", "Salad", "Pasta",
 ];
@@ -49,7 +65,16 @@ struct App {
     timer: Timer,
     /// Items currently in the window.
     shown: RefCell<Option<Vec<Item>>>,
+    /// Id of the item open for styling.
+    styled: Cell<Option<u64>>,
+    /// Id of the item a native dialog is open for.
+    dialog: Cell<Option<u64>>,
     window: slint::Weak<AppWindow>,
+}
+
+thread_local! {
+    /// For results that arrive through the event loop.
+    static APP: RefCell<Weak<App>> = const { RefCell::new(Weak::new()) };
 }
 
 impl App {
@@ -74,7 +99,47 @@ impl App {
             show_items(&window, &wheel);
         }
         show_state(&window, &wheel, self.now());
+        self.show_style(&window, &wheel);
         self.schedule(&wheel);
+    }
+
+    /// Closes the style page when its item is gone.
+    fn show_style(&self, window: &AppWindow, wheel: &SpinWheel) {
+        let index = self.styled.get().and_then(|id| wheel.item_index(id));
+        if let Some(index) = index {
+            let item = &wheel.items()[index];
+            window.set_styled(item_view(item));
+            window.set_styled_by_user(item.color_chosen || item.font.is_some());
+            window.set_styled_font(font_label(item.font.as_ref()).into());
+        } else {
+            self.styled.set(None);
+        }
+        window.set_styling(index.is_some());
+    }
+
+    fn style(self: &Rc<Self>, id: Option<u64>, style: Style) {
+        let Some(id) = id else {
+            return;
+        };
+        self.act(|wheel, _| match style {
+            Style::Color(color) => wheel.set_item_color(id, color),
+            Style::Font(font) => wheel.set_item_font(id, Some(font)),
+            Style::Default => wheel.clear_item_style(id),
+        });
+    }
+
+    /// The styled item, unless a native dialog is already open or the wheel
+    /// spins.
+    fn open_dialog(&self) -> Option<(AppWindow, Item)> {
+        let wheel = self.wheel.borrow();
+        let id = self.styled.get()?;
+        let index = wheel.item_index(id)?;
+        if self.dialog.get().is_some() || !wheel.can_edit() {
+            return None;
+        }
+        let window = self.window.upgrade()?;
+        self.dialog.set(Some(id));
+        Some((window, wheel.items()[index].clone()))
     }
 
     fn schedule(self: &Rc<Self>, wheel: &SpinWheel) {
@@ -94,15 +159,50 @@ impl App {
     }
 }
 
+enum Style {
+    Color(Color),
+    Font(Font),
+    Default,
+}
+
+/// Applies the outcome of a native dialog, if the item is still there.
+fn close_dialog(style: Option<Style>) {
+    if let Some(app) = APP.with_borrow(Weak::upgrade) {
+        let id = app.dialog.take();
+        if let Some(style) = style {
+            app.style(id, style);
+        }
+    }
+}
+
+fn font_label(font: Option<&Font>) -> String {
+    let Some(font) = font else {
+        return "default".into();
+    };
+    let mut label = font.family.clone();
+    if font.weight >= 600 {
+        label.push_str(", bold");
+    }
+    if font.italic {
+        label.push_str(", italic");
+    }
+    label
+}
+
+fn item_view(item: &Item) -> ItemView {
+    let font = item.font.as_ref();
+    ItemView {
+        name: item.name.as_str().into(),
+        fill: to_slint(item.color),
+        ink: to_slint(item.color.ink()),
+        family: font.map(|f| f.family.as_str().into()).unwrap_or_default(),
+        weight: font.map_or(0, |f| f.weight.into()),
+        italic: font.is_some_and(|f| f.italic),
+    }
+}
+
 fn show_items(window: &AppWindow, wheel: &SpinWheel) {
-    let items: Vec<ItemView> = wheel
-        .items()
-        .iter()
-        .map(|i| ItemView {
-            name: i.name.as_str().into(),
-            fill: to_slint(i.color),
-        })
-        .collect();
+    let items: Vec<ItemView> = wheel.items().iter().map(item_view).collect();
     let slices: Vec<SliceView> = wheel
         .slices()
         .iter()
@@ -113,9 +213,7 @@ fn show_items(window: &AppWindow, wheel: &SpinWheel) {
                 path: path::slice_path(s, PATH_RADIUS).into(),
                 mid: mid as f32,
                 sweep: s.sweep as f32,
-                label: item.name.as_str().into(),
-                fill: to_slint(item.color),
-                ink: to_slint(item.color.ink()),
+                item: item_view(item),
             }
         })
         .collect();
@@ -137,15 +235,11 @@ fn show_state(window: &AppWindow, wheel: &SpinWheel, now: Duration) {
             .unwrap_or_default(),
     );
     if let Some(winner) = wheel.winner() {
-        window.set_winner_name(winner.name.as_str().into());
-        window.set_winner_fill(to_slint(winner.color));
-        window.set_winner_ink(to_slint(winner.color.ink()));
+        window.set_winner(item_view(winner));
     }
     let big = wheel.big_result(now);
     if let Some(big) = big {
-        window.set_big_name(big.item.name.as_str().into());
-        window.set_big_fill(to_slint(big.item.color));
-        window.set_big_ink(to_slint(big.item.color.ink()));
+        window.set_big_item(item_view(big.item));
         window.set_big_preview(big.preview);
     }
     window.set_big_result(big.is_some());
@@ -216,8 +310,11 @@ fn run() -> Result<(), slint::PlatformError> {
         clock: Instant::now(),
         timer: Timer::default(),
         shown: RefCell::new(None),
+        styled: Cell::new(None),
+        dialog: Cell::new(None),
         window: window.as_weak(),
     });
+    APP.set(Rc::downgrade(&app));
 
     let a = app.clone();
     window.on_frame_angle(move |_| a.wheel.borrow().angle(a.now()) as f32);
@@ -255,6 +352,49 @@ fn run() -> Result<(), slint::PlatformError> {
     window.on_remove_item(move |index| {
         if let Ok(index) = usize::try_from(index) {
             a.act(|wheel, _| wheel.remove_item(index));
+        }
+    });
+    let a = app.clone();
+    window.on_style_item(move |index| {
+        let id = usize::try_from(index)
+            .ok()
+            .and_then(|i| a.wheel.borrow().item_id(i));
+        a.styled.set(id);
+        a.refresh();
+    });
+    let a = app.clone();
+    window.on_close_style(move || {
+        a.styled.set(None);
+        a.refresh();
+    });
+    let a = app.clone();
+    window.on_swatch_clicked(move |index| {
+        let color = usize::try_from(index).ok().and_then(|i| PALETTE.get(i));
+        if let Some(color) = color {
+            a.style(a.styled.get(), Style::Color(*color));
+        }
+    });
+    let a = app.clone();
+    window.on_clear_style(move || a.style(a.styled.get(), Style::Default));
+    let a = app.clone();
+    window.on_choose_color(move || {
+        if let Some((window, item)) = a.open_dialog() {
+            dialogs::choose_color(window.window(), item.color, |color| {
+                close_dialog(color.map(Style::Color));
+            });
+        }
+    });
+    let a = app.clone();
+    window.on_choose_font(move || {
+        if let Some((window, item)) = a.open_dialog() {
+            let font = item.font.unwrap_or_else(|| Font {
+                family: "Segoe UI".into(),
+                weight: Font::REGULAR,
+                italic: false,
+            });
+            dialogs::choose_font(window.window(), font, |font| {
+                close_dialog(font.map(Style::Font));
+            });
         }
     });
     let a = app.clone();
@@ -303,6 +443,16 @@ fn run() -> Result<(), slint::PlatformError> {
         let wheel = app.wheel.borrow();
         (wheel.after_win(), wheel.win_look())
     };
+    let swatches: Vec<SwatchView> = PALETTE
+        .iter()
+        .zip(COLOR_NAMES)
+        .map(|(color, name)| SwatchView {
+            fill: to_slint(*color),
+            ink: to_slint(color.ink()),
+            name: name.into(),
+        })
+        .collect();
+    window.set_swatches(ModelRc::new(VecModel::from(swatches)));
     window.set_after_win_labels(labels(&AFTER_WIN));
     window.set_after_win(index_of(&AFTER_WIN, after_win));
     window.set_effect_labels(labels(&EFFECTS));

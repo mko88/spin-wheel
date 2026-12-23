@@ -4,7 +4,7 @@ use crate::celebration::{BigResult, Celebration, WinLook};
 use crate::color::{Color, PALETTE, next_color};
 use crate::effect::Effect;
 use crate::geometry::{Slice, normalize, slices};
-use crate::item::{Item, is_valid_name};
+use crate::item::{Font, Item, is_valid_name};
 use crate::spin::{SpinPlan, plan_spin};
 
 /// Why an item was not added.
@@ -58,7 +58,7 @@ enum Phase {
     },
     Finished {
         id: u64,
-        /// The winner as it was when the spin ended.
+        /// The winner as it was last on the wheel.
         item: Item,
         status: WinnerStatus,
         /// No longer follows the setting.
@@ -85,7 +85,8 @@ struct Removal {
 /// the wheel so that the pointer stays on the winner.
 ///
 /// Every change recolours as few items as needed to keep touching slices
-/// distinguishable.
+/// distinguishable. Colours chosen by the user never change, so two of them
+/// may match side by side.
 ///
 /// Call [`update`](Self::update) when [`next_update`](Self::next_update) has
 /// passed.
@@ -192,6 +193,70 @@ impl SpinWheel {
         self.celebration = None;
     }
 
+    /// Names the item for as long as the wheel exists, also after a removal
+    /// and undo.
+    pub fn item_id(&self, index: usize) -> Option<u64> {
+        self.ids.get(index).copied()
+    }
+
+    /// `None` while the item is not on the wheel.
+    pub fn item_index(&self, id: u64) -> Option<usize> {
+        self.ids.binary_search(&id).ok()
+    }
+
+    /// Gives an item a colour chosen by the user. Like all styling, it leaves
+    /// the result alone. False during a spin or when the item is not on the
+    /// wheel.
+    pub fn set_item_color(&mut self, id: u64, color: Color) -> bool {
+        let Some(index) = self.editable(id) else {
+            return false;
+        };
+        self.items[index].color = color;
+        self.items[index].color_chosen = true;
+        self.recolor_around(index);
+        self.separate_colors();
+        true
+    }
+
+    /// `None` returns to the UI's own font. False like
+    /// [`set_item_color`](Self::set_item_color).
+    pub fn set_item_font(&mut self, id: u64, font: Option<Font>) -> bool {
+        let Some(index) = self.editable(id) else {
+            return false;
+        };
+        self.items[index].font = font;
+        true
+    }
+
+    /// Back to an automatic colour and the UI's own font. False like
+    /// [`set_item_color`](Self::set_item_color).
+    pub fn clear_item_style(&mut self, id: u64) -> bool {
+        let Some(index) = self.editable(id) else {
+            return false;
+        };
+        self.items[index].font = None;
+        if std::mem::take(&mut self.items[index].color_chosen) {
+            let ring = self.ring();
+            let n = ring.len();
+            let mut avoid = Vec::new();
+            if let Some(at) = ring.iter().position(|i| *i == index)
+                && n > 1
+            {
+                avoid = [1, n - 1]
+                    .map(|s| self.items[ring[(at + s) % n]].color)
+                    .to_vec();
+            }
+            let mut used = self.colors();
+            used.remove(index);
+            self.items[index].color = next_color(&used, &avoid);
+        }
+        true
+    }
+
+    fn editable(&self, id: u64) -> Option<usize> {
+        self.item_index(id).filter(|_| self.can_edit())
+    }
+
     pub fn after_win(&self) -> AfterWin {
         self.after_win
     }
@@ -271,9 +336,9 @@ impl SpinWheel {
         }
         let removal = self.removals.pop()?;
         self.settle_kept();
-        let item = removal.item.clone();
+        let id = removal.id;
         self.restore(removal);
-        Some(item)
+        self.item_index(id).map(|i| self.items[i].clone())
     }
 
     pub fn can_reset(&self) -> bool {
@@ -348,14 +413,19 @@ impl SpinWheel {
         self.take(removing, true).is_some()
     }
 
-    fn index_of(&self, id: u64) -> Option<usize> {
-        self.ids.binary_search(&id).ok()
-    }
-
     fn take(&mut self, id: u64, after_win: bool) -> Option<Item> {
-        let index = self.index_of(id)?;
+        let index = self.item_index(id)?;
         self.ids.remove(index);
         let item = self.items.remove(index);
+        if let Phase::Finished {
+            id: winner,
+            item: shown,
+            ..
+        } = &mut self.phase
+            && *winner == id
+        {
+            shown.clone_from(&item);
+        }
         self.removals.push(Removal {
             id,
             item: item.clone(),
@@ -365,26 +435,14 @@ impl SpinWheel {
         Some(item)
     }
 
-    /// The item keeps its colour; neighbours change if they have the same.
+    /// The item keeps its colour and neighbours with the same one change,
+    /// unless only the item's colour is automatic.
     fn restore(&mut self, removal: Removal) {
         let Removal { id, item, .. } = removal;
-        let color = item.color;
         let index = self.ids.partition_point(|i| *i < id);
         self.ids.insert(index, id);
         self.items.insert(index, item);
-        let ring = self.ring();
-        let n = ring.len();
-        if let Some(at) = ring.iter().position(|i| *i == index)
-            && n > 1
-        {
-            for step in [1, n - 1] {
-                let neighbour = ring[(at + step) % n];
-                if self.items[neighbour].color == color {
-                    let beyond = self.items[ring[(at + 2 * step) % n]].color;
-                    self.items[neighbour].color = next_color(&self.colors(), &[color, beyond]);
-                }
-            }
-        }
+        self.recolor_around(index);
         self.separate_colors();
         if let Phase::Finished {
             id: winner, status, ..
@@ -396,6 +454,26 @@ impl SpinWheel {
         self.point_at_winner();
     }
 
+    /// Recolours automatic neighbours that have the colour of `index`.
+    fn recolor_around(&mut self, index: usize) {
+        let color = self.items[index].color;
+        let ring = self.ring();
+        let n = ring.len();
+        let Some(at) = ring.iter().position(|i| *i == index) else {
+            return;
+        };
+        if n < 2 {
+            return;
+        }
+        for step in [1, n - 1] {
+            let neighbour = ring[(at + step) % n];
+            if self.items[neighbour].color == color && !self.items[neighbour].color_chosen {
+                let beyond = self.items[ring[(at + 2 * step) % n]].color;
+                self.items[neighbour].color = next_color(&self.colors(), &[color, beyond]);
+            }
+        }
+    }
+
     fn colors(&self) -> Vec<Color> {
         self.items.iter().map(|i| i.color).collect()
     }
@@ -405,7 +483,8 @@ impl SpinWheel {
         self.slices().iter().map(|s| s.item).collect()
     }
 
-    /// Recolours every second item of each run of equal neighbours.
+    /// Recolours every second item of each run of equal neighbours, or the one
+    /// before it if the user chose its colour.
     fn separate_colors(&mut self) {
         let ring = self.ring();
         let n = ring.len();
@@ -418,10 +497,13 @@ impl SpinWheel {
             .find(|i| color(&self.items, *i) != color(&self.items, i + n - 1))
             .unwrap_or(0);
         for at in first + 1..=first + n {
-            let previous = color(&self.items, at - 1);
-            if color(&self.items, at) == previous {
-                let avoid = [previous, color(&self.items, at + 1)];
-                self.items[ring[at % n]].color = next_color(&self.colors(), &avoid);
+            if color(&self.items, at) != color(&self.items, at - 1) {
+                continue;
+            }
+            let automatic = |at: &usize| !self.items[ring[at % n]].color_chosen;
+            if let Some(change) = [at, at - 1].into_iter().find(automatic) {
+                let avoid = [change + n - 1, change + 1].map(|at| color(&self.items, at));
+                self.items[ring[change % n]].color = next_color(&self.colors(), &avoid);
             }
         }
     }
@@ -584,7 +666,7 @@ impl SpinWheel {
     /// Index of the winning item, once finished and while it is on the wheel.
     pub fn winner_index(&self) -> Option<usize> {
         match self.phase {
-            Phase::Finished { id, .. } => self.index_of(id),
+            Phase::Finished { id, .. } => self.item_index(id),
             _ => None,
         }
     }
@@ -695,12 +777,143 @@ mod tests {
         assert_eq!(w.items().len(), 4);
     }
 
+    /// Only two chosen colours may match.
     fn assert_neighbours_differ(w: &SpinWheel) {
         let slices = w.slices();
         for (i, s) in slices.iter().enumerate() {
             let next = &slices[(i + 1) % slices.len()];
-            if s.item != next.item {
-                assert_ne!(w.items()[s.item].color, w.items()[next.item].color);
+            let (a, b) = (&w.items()[s.item], &w.items()[next.item]);
+            if s.item != next.item && !(a.color_chosen && b.color_chosen) {
+                assert_ne!(a.color, b.color);
+            }
+        }
+    }
+
+    fn font(family: &str) -> Font {
+        Font {
+            family: family.into(),
+            weight: Font::BOLD,
+            italic: true,
+        }
+    }
+
+    #[test]
+    fn chosen_colour_recolours_automatic_neighbours_only() {
+        for n in 2..16 {
+            for at in 0..n {
+                let mut w = SpinWheel::with_names(vec!["x"; n]);
+                let before = w.items().to_vec();
+                let next = (at + 1) % n;
+                let color = before[next].color;
+                assert!(w.set_item_color(w.item_id(at).unwrap(), color));
+                assert!(w.items()[at].color == color && w.items()[at].color_chosen);
+                assert_neighbours_differ(&w);
+                assert_ne!(w.items()[next].color, color);
+                let previous = (at + n - 1) % n;
+                for (i, (now, old)) in w.items().iter().zip(&before).enumerate() {
+                    if i != at && i != next && !(i == previous && old.color == color) {
+                        assert_eq!(now, old);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn equal_chosen_neighbours_stay() {
+        let mut w = SpinWheel::with_names(["a", "b", "c", "d"]);
+        let red = Color::rgb(0xff0000);
+        for id in 0..3 {
+            assert!(w.set_item_color(id, red));
+        }
+        w.remove_item(3).unwrap();
+        w.add_item("e").unwrap();
+        w.remove_item(1).unwrap();
+        w.undo().unwrap();
+        assert!(w.items()[..3].iter().all(|i| i.color == red));
+        assert_neighbours_differ(&w);
+    }
+
+    #[test]
+    fn restored_automatic_item_gives_way_to_a_chosen_colour() {
+        let mut w = SpinWheel::with_names(["a", "b", "c", "d"]);
+        let removed = w.remove_item(1).unwrap();
+        assert!(w.set_item_color(0, removed.color));
+        assert!(w.set_item_color(2, removed.color));
+        let restored = w.undo().unwrap();
+        assert_eq!(restored, w.items()[1]);
+        assert_ne!(restored.color, removed.color);
+        assert_eq!(w.items()[0].color, removed.color);
+        assert_eq!(w.items()[2].color, removed.color);
+        assert_neighbours_differ(&w);
+    }
+
+    #[test]
+    fn undo_and_reset_restore_the_style() {
+        for by_hand in [true, false] {
+            let mut w = wheel(AfterWin::Ask);
+            for id in 0..4 {
+                assert!(w.set_item_color(id, PALETTE[5]));
+                assert!(w.set_item_font(id, Some(font("Arial"))));
+            }
+            let before = w.items().to_vec();
+            if by_hand {
+                w.remove_item(2).unwrap();
+                w.undo().unwrap();
+            } else {
+                win(&mut w, T0, 1);
+                assert!(w.remove_winner() && w.reset());
+            }
+            assert_eq!(w.items(), before);
+        }
+    }
+
+    #[test]
+    fn clearing_the_style_returns_to_automatic() {
+        let mut w = SpinWheel::with_names(["a", "b", "c", "d"]);
+        let before = w.items().to_vec();
+        assert!(w.clear_item_style(1));
+        assert_eq!(w.items(), before);
+        for id in [0, 1] {
+            assert!(w.set_item_color(id, PALETTE[7]));
+            assert!(w.set_item_font(id, Some(font("Arial"))));
+        }
+        assert!(w.clear_item_style(1));
+        let item = &w.items()[1];
+        assert!(!item.color_chosen && item.font.is_none());
+        assert!(PALETTE.contains(&item.color));
+        assert_neighbours_differ(&w);
+        assert!(w.items()[0].color_chosen && w.items()[0].font.is_some());
+    }
+
+    #[test]
+    fn styling_keeps_the_result_and_waits_for_the_spin() {
+        let style = |w: &mut SpinWheel, id| {
+            [
+                w.set_item_color(id, PALETTE[3]),
+                w.set_item_font(id, Some(font("Arial"))),
+                w.clear_item_style(id),
+                w.set_item_color(id, PALETTE[4]),
+            ]
+        };
+        for mode in [AfterWin::Ask, AfterWin::Keep, AfterWin::Remove] {
+            let mut w = wheel(mode);
+            let length = w.start_spin(T0, 1).unwrap();
+            let before = w.items().to_vec();
+            assert_eq!(style(&mut w, 0), [false; 4]);
+            assert_eq!(w.items(), before);
+            let end = T0 + length;
+            w.update(end);
+            let (status, angle) = (w.winner_status(), w.angle(end));
+            let id = w.item_id(w.winner_index().unwrap()).unwrap();
+            assert_eq!(style(&mut w, id), [true; 4]);
+            assert_eq!((w.winner_status(), w.angle(end)), (status, angle));
+            assert_eq!(w.big_result(end).unwrap().item.color, PALETTE[4]);
+            assert_eq!(w.update(end + REMOVAL_DELAY), mode == AfterWin::Remove);
+            if mode == AfterWin::Remove {
+                assert_eq!(w.item_index(id), None);
+                assert_eq!(style(&mut w, id), [false; 4]);
+                assert_eq!(w.winner().unwrap().color, PALETTE[4]);
             }
         }
     }
@@ -1403,6 +1616,7 @@ mod tests {
             for (i, item) in items.iter_mut().enumerate() {
                 item.name = format!("start{i}");
                 item.enabled = i != 2;
+                item.color = PALETTE[i];
             }
             let mut w = SpinWheel::with_items(items.clone());
             let mut ledger = Ledger {
@@ -1412,7 +1626,7 @@ mod tests {
             let mut now = T0;
             for step in 0..600 {
                 now += Duration::from_millis(random.u64(..400));
-                match random.u8(..12) {
+                match random.u8(..15) {
                     0 | 1 => {
                         let name = format!("s{step}");
                         w.add_item(&name).unwrap();
@@ -1491,12 +1705,41 @@ mod tests {
                             ledger.all[index].1 = true;
                         }
                     }
+                    12.. if !w.items().is_empty() => {
+                        let index = random.usize(..w.items().len());
+                        let id = w.item_id(index).unwrap();
+                        let entry = ledger.find(&w.items()[index].name.clone());
+                        let entry = &mut ledger.all[entry].0;
+                        let shown = (w.winner_status(), w.angle(now));
+                        match random.u8(..4) {
+                            0 | 1 => {
+                                entry.color = PALETTE[random.usize(..3)];
+                                entry.color_chosen = true;
+                                assert!(w.set_item_color(id, entry.color));
+                            }
+                            2 => {
+                                entry.font = Some(font(&format!("f{step}")));
+                                assert!(w.set_item_font(id, entry.font.clone()));
+                            }
+                            _ => {
+                                entry.color_chosen = false;
+                                entry.font = None;
+                                assert!(w.clear_item_style(id));
+                            }
+                        }
+                        assert_eq!((w.winner_status(), w.angle(now)), shown);
+                    }
                     _ => {}
                 }
                 if w.update(now) {
                     ledger.settle();
                 }
-                let fields = |i: &Item| (i.name.clone(), i.weight.to_bits(), i.enabled);
+                assert_neighbours_differ(&w);
+                let fields = |i: &Item| {
+                    let color = i.color_chosen.then_some(i.color);
+                    let font = i.font.clone();
+                    (i.name.clone(), i.weight.to_bits(), i.enabled, color, font)
+                };
                 let expected: Vec<_> = ledger
                     .all
                     .iter()

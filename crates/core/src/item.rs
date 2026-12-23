@@ -5,10 +5,27 @@ pub const MIN_WEIGHT: f64 = 0.001;
 /// Larger finite weights count as this.
 pub const MAX_WEIGHT: f64 = 1_000_000.0;
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Font {
+    pub family: String,
+    /// 1 to 1000, see [`Font::REGULAR`] and [`Font::BOLD`].
+    pub weight: u16,
+    pub italic: bool,
+}
+
+impl Font {
+    pub const REGULAR: u16 = 400;
+    pub const BOLD: u16 = 700;
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Item {
     pub name: String,
     pub color: Color,
+    /// The user chose the colour. It never changes by itself.
+    pub color_chosen: bool,
+    /// `None` for the UI's own font.
+    pub font: Option<Font>,
     pub weight: f64,
     pub enabled: bool,
 }
@@ -19,6 +36,8 @@ impl Item {
         Self {
             name: name.into(),
             color,
+            color_chosen: false,
+            font: None,
             weight: 1.0,
             enabled: true,
         }
