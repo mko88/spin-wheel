@@ -12,5 +12,4 @@
 - Light/dark theme switch and palettes
 - Multiple saved wheels
 - Winner history
-- Custom exe and window icon, and an exe manifest for modern-looking native
-  dialogs
+- An exe manifest for modern-looking native dialogs

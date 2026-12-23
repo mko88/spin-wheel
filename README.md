@@ -154,6 +154,10 @@ Container" once, then from the repo root on the host:
 
 Close the app before building. The exe needs no installer.
 
+The icon is drawn from `large.svg` and `small.svg` (up to 40 pixels) in
+`crates/gui/icon/`. After changing them, run `bash crates/gui/icon/build.sh` in
+the dev container and commit the new `spin-wheel.ico` and `spin-wheel.png`.
+
 ## Licence
 
 Slint is used under the Slint Royalty-free Desktop, Mobile, and Web

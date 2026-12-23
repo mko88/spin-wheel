@@ -7,6 +7,7 @@ A small native Windows "spin the wheel" app in Rust + Slint.
 ```
 crates/core/   ← `spin-wheel-core`: all behaviour and state. Unit-tested.
 crates/gui/    ← binary `spin-wheel`: thin Slint adapter (ui/app.slint)
+crates/gui/icon/ ← app icon; build.sh there regenerates the .ico and .png
 build.sh               ← build/test/lint inside the dev container
 build-container.ps1    ← host wrapper: finds the dev container, runs build.sh
 .devcontainer/         ← toolchain image (Rust, mingw-w64 for windows-gnu)

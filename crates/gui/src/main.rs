@@ -1172,6 +1172,60 @@ mod tests {
         images
     }
 
+    /// Size, offset and length of every picture in an icon file.
+    fn icon_entries(file: &[u8]) -> Vec<(u32, usize, usize)> {
+        assert_eq!(file[..4], [0, 0, 1, 0]);
+        let number = |at: usize| u32::from_le_bytes(file[at..at + 4].try_into().unwrap());
+        (0..usize::from(file[4]))
+            .map(|i| 6 + 16 * i)
+            .map(|at| {
+                assert_eq!(file[at], file[at + 1]);
+                let size = if file[at] == 0 { 256 } else { file[at].into() };
+                (size, number(at + 12) as usize, number(at + 8) as usize)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_icon_file_has_every_size() {
+        let file = include_bytes!("../icon/spin-wheel.ico");
+        let entries = icon_entries(file);
+        let sizes: Vec<u32> = entries.iter().map(|(size, ..)| *size).collect();
+        assert_eq!(sizes, [16, 20, 24, 32, 40, 48, 64, 256]);
+        for (size, start, length) in entries {
+            let picture = &file[start..start + length];
+            if size == 256 {
+                assert!(picture.starts_with(b"\x89PNG"));
+            } else {
+                // Uncompressed, 32 bits per pixel.
+                assert_eq!(picture[..4], 40u32.to_le_bytes());
+                assert_eq!(picture[14], 32);
+                assert!(length > (size * size * 4) as usize);
+            }
+        }
+    }
+
+    #[test]
+    fn the_window_shows_the_wheel_as_its_icon() {
+        let (window, _app) = open();
+        let item = WindowInner::from_pub(window.window())
+            .window_item()
+            .unwrap();
+        let icon = item.as_pin_ref().icon();
+        assert_eq!((icon.size().width, icon.size().height), (64, 64));
+        let pixels = icon.to_rgba8().unwrap();
+        let at = |x: u32, y: u32| pixels.as_slice()[(y * pixels.width() + x) as usize];
+        let color = |x, y| Color::rgb(u32::from_be_bytes([0, at(x, y).r, at(x, y).g, at(x, y).b]));
+        assert_eq!(at(63, 2).a, 0);
+        assert_eq!(color(28, 32), Color::rgb(0xffffff));
+        // Slices in the colours of the first items.
+        assert_eq!(color(40, 52), PALETTE[1]);
+        assert_eq!(color(16, 52), PALETTE[2]);
+        assert_eq!(color(5, 32), PALETTE[3]);
+        assert_eq!(color(16, 12), PALETTE[4]);
+        assert_eq!(color(40, 12), PALETTE[5]);
+    }
+
     #[test]
     fn effects_are_drawn_over_the_whole_wheel() {
         for (effect, layers) in [(1, 16), (2, 0), (3, 2), (4, 0)] {

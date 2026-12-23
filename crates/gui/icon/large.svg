@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <circle cx="122" cy="128" r="120" fill="#2b2f3a"/>
+  <circle cx="122" cy="128" r="113" fill="#ffffff"/>
+  <path fill="#e5484d" d="M122 128L219.01 87.82A105 105 0 0 1 219.01 168.18Z"/>
+  <path fill="#ffb224" d="M122 128L219.01 168.18A105 105 0 0 1 162.18 225.01Z"/>
+  <path fill="#2f9e6e" d="M122 128L162.18 225.01A105 105 0 0 1 81.82 225.01Z"/>
+  <path fill="#3b82d6" d="M122 128L81.82 225.01A105 105 0 0 1 24.99 168.18Z"/>
+  <path fill="#8e4ec6" d="M122 128L24.99 168.18A105 105 0 0 1 24.99 87.82Z"/>
+  <path fill="#f2762e" d="M122 128L24.99 87.82A105 105 0 0 1 81.82 30.99Z"/>
+  <path fill="#5cc8c2" d="M122 128L81.82 30.99A105 105 0 0 1 162.18 30.99Z"/>
+  <path fill="#d6409f" d="M122 128L162.18 30.99A105 105 0 0 1 219.01 87.82Z"/>
+  <circle cx="122" cy="128" r="28" fill="#2b2f3a"/>
+  <circle cx="122" cy="128" r="20" fill="#ffffff"/>
+  <path d="M170 128L256 80V176Z" fill="#2b2f3a"/>
+  <path d="M186 128L247 93V163Z" fill="#ffffff"/>
+</svg>
