@@ -509,6 +509,7 @@ fn create(clock: Instant) -> Result<(AppWindow, Rc<App>), slint::PlatformError> 
 mod tests {
     use std::ops::ControlFlow;
 
+    use i_slint_core::accessibility::AccessibleStringProperty;
     use i_slint_core::item_tree::{ItemRc, ItemTreeVTable, ParentItemTraversalMode};
     use i_slint_core::items::{Clip, ComplexText, ItemVTable, Path, SimpleText};
     use i_slint_core::window::WindowInner;
@@ -593,17 +594,49 @@ mod tests {
         found.into_inner()
     }
 
-    /// How often a visible text starts with `start`.
-    fn count_text(window: &AppWindow, start: &str) -> usize {
-        let simple = all::<SimpleText>(window)
-            .into_iter()
-            .map(|(item, t)| (item, t.as_pin_ref().text()));
-        let complex = all::<ComplexText>(window)
-            .into_iter()
-            .map(|(item, t)| (item, t.as_pin_ref().text()));
+    #[derive(Debug)]
+    struct Bounds {
+        left: f32,
+        right: f32,
+        top: f32,
+        bottom: f32,
+    }
+
+    /// Place of an item in the window.
+    fn bounds(item: &ItemRc) -> Bounds {
+        let size = item.geometry().size;
+        let at = item.map_to_window(Default::default());
+        Bounds {
+            left: at.x,
+            right: at.x + size.width,
+            top: at.y,
+            bottom: at.y + size.height,
+        }
+    }
+
+    fn visible_texts(window: &AppWindow) -> Vec<ItemRc> {
+        let simple = all::<SimpleText>(window).into_iter().map(|(item, _)| item);
+        let complex = all::<ComplexText>(window).into_iter().map(|(item, _)| item);
         simple
             .chain(complex)
-            .filter(|(item, text)| text.starts_with(start) && item.is_visible())
+            .filter(|i| i.is_visible() && !text_of(i).is_empty())
+            .collect()
+    }
+
+    fn text_of(item: &ItemRc) -> SharedString {
+        if let Some(text) = item.downcast::<SimpleText>() {
+            return text.as_pin_ref().text();
+        }
+        let text = item.downcast::<ComplexText>();
+        text.map(|t| t.as_pin_ref().text()).unwrap_or_default()
+    }
+
+    /// How often a visible text starts with `start`.
+    fn count_text(window: &AppWindow, start: &str) -> usize {
+        let texts = visible_texts(window);
+        texts
+            .iter()
+            .filter(|i| text_of(i).starts_with(start))
             .count()
     }
 
@@ -649,22 +682,173 @@ mod tests {
         }
     }
 
-    #[test]
-    fn the_result_is_shown_once() {
-        for big in [true, false] {
-            let (window, app) = open();
-            window.invoke_win_look_changed(0, 1, big);
-            win(&app, AfterWin::Ask);
-            assert_eq!(window.get_big_result(), big);
-            for text in ["Winner", "Keep", "Remove"] {
-                assert_eq!(count_text(&window, text), 1, "{big} {text}");
-            }
-            press(&window, Key::Escape);
-            let left = usize::from(!big);
-            for text in ["Winner", "Keep", "Remove"] {
-                assert_eq!(count_text(&window, text), left, "{big} {text}");
+    /// Screen reader labels of the visible texts that start with `start`,
+    /// with their place in the window.
+    fn labelled(window: &AppWindow, start: &str) -> Vec<(String, Bounds)> {
+        let mut found = Vec::new();
+        for item in visible_texts(window) {
+            let label = item.accessible_string_property(AccessibleStringProperty::Label);
+            if let Some(label) = label.filter(|l| l.starts_with(start)) {
+                found.push((label.into(), bounds(&item)));
             }
         }
+        found
+    }
+
+    #[test]
+    fn the_result_is_only_the_name() {
+        for big in [true, false] {
+            for (mode, buttons) in [
+                (AfterWin::Ask, 1),
+                (AfterWin::Keep, 0),
+                (AfterWin::Remove, 0),
+            ] {
+                let (window, app) = open();
+                window.invoke_win_look_changed(0, 1, big);
+                let size = (window.get_wheel_width(), window.get_wheel_height());
+                win(&app, mode);
+                assert_eq!(window.get_big_result(), big);
+                let name = app.wheel.borrow().winner().unwrap().name.clone();
+                let all = labelled(&window, "Winner");
+                assert_eq!(all.len(), 1, "{big} {mode:?}");
+                assert!(all[0].0.ends_with(&format!(": {name}")));
+                for text in ["Winner", "Preview:", "Click the wheel", "Spinning"] {
+                    assert_eq!(count_text(&window, text), 0, "{text}");
+                }
+                for text in ["Keep", "Remove"] {
+                    assert_eq!(count_text(&window, text), buttons, "{big} {text}");
+                }
+                assert_eq!((window.get_wheel_width(), window.get_wheel_height()), size);
+                press(&window, Key::Escape);
+                assert_eq!(labelled(&window, "Winner").len(), usize::from(!big));
+            }
+        }
+        let (window, app) = open();
+        window.invoke_preview();
+        settle();
+        assert_eq!(labelled(&window, "Preview: ").len(), 1);
+        assert!(app.wheel.borrow().winner().is_none());
+    }
+
+    #[test]
+    fn a_removed_winner_is_announced() {
+        let (window, app) = open();
+        window.invoke_win_look_changed(0, 1, false);
+        win(&app, AfterWin::Remove);
+        assert_eq!(labelled(&window, "Winner, about to be removed: ").len(), 1);
+        remove_now(&app);
+        assert_eq!(labelled(&window, "Winner, removed: ").len(), 1);
+    }
+
+    #[test]
+    fn the_bar_fits_and_leaves_hub_and_pointer_free() {
+        for (width, height) in [(680.0, 520.0), (960.0, 680.0), (1920.0, 1080.0)] {
+            for name in ["x".to_owned(), "W".repeat(200), "Long words ".repeat(20)] {
+                let (window, app) = open();
+                window
+                    .window()
+                    .set_size(slint::LogicalSize::new(width, height));
+                window.invoke_win_look_changed(0, 1, false);
+                app.act(|wheel, _| {
+                    for _ in SAMPLES {
+                        wheel.remove_item(0);
+                    }
+                    wheel.add_item(&name).unwrap();
+                });
+                settle();
+                win(&app, AfterWin::Ask);
+                let area = Bounds {
+                    left: 20.0,
+                    right: 20.0 + window.get_wheel_width(),
+                    top: 0.0,
+                    bottom: height - 20.0,
+                };
+                let middle = window.get_wheel_y() + window.get_wheel_height() / 2.0;
+                let disc = window.get_wheel_width().min(window.get_wheel_height()) - 48.0;
+                let hub = middle + (disc * 0.18).max(56.0) / 2.0;
+                let label = labelled(&window, "Winner").remove(0).1;
+                let mut parts = vec![label];
+                for item in visible_texts(&window) {
+                    if ["Keep", "Remove"].contains(&text_of(&item).as_str()) {
+                        parts.push(bounds(&item));
+                    }
+                }
+                assert_eq!(parts.len(), 3);
+                for part in parts {
+                    assert!(part.top - 10.0 > hub, "{part:?} {hub}");
+                    assert!(
+                        part.bottom <= area.bottom && part.left >= area.left,
+                        "{part:?}"
+                    );
+                    assert!(
+                        part.right <= area.right && part.right > part.left,
+                        "{part:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_big_result_with_a_long_name_fits() {
+        for name in ["W".repeat(300), "Long words ".repeat(40)] {
+            let (window, app) = open();
+            let size = slint::LogicalSize::new(680.0, 520.0);
+            window.window().set_size(size);
+            app.act(|wheel, _| {
+                for _ in SAMPLES {
+                    wheel.remove_item(0);
+                }
+                wheel.add_item(&name).unwrap();
+            });
+            win(&app, AfterWin::Ask);
+            // After the scale-in.
+            std::thread::sleep(Duration::from_millis(350));
+            app.refresh();
+            settle();
+            let texts = visible_texts(&window);
+            let keep = texts.iter().find(|i| text_of(i) == "Keep").unwrap();
+            let label = labelled(&window, "Winner").remove(0).1;
+            let top = window.get_wheel_y();
+            let bottom = top + window.get_wheel_height();
+            assert!(
+                label.top > top && label.bottom < bounds(keep).top,
+                "{label:?}"
+            );
+            assert!(bounds(keep).bottom < bottom - 20.0, "{:?}", bounds(keep));
+            // Centred with its buttons, not stretched over the whole area.
+            assert!(label.bottom - label.top < 200.0, "{label:?}");
+        }
+    }
+
+    #[test]
+    fn the_wheel_fills_the_height() {
+        let (window, app) = open();
+        window
+            .window()
+            .set_size(slint::LogicalSize::new(960.0, 680.0));
+        settle();
+        // Only the paddings and the menu bar.
+        let bottom = window.get_wheel_y() + window.get_wheel_height();
+        assert!((bottom - 660.0).abs() < 1.0, "{bottom}");
+        assert_eq!(count_text(&window, "Add an item"), 0);
+        while !app.wheel.borrow().items().is_empty() {
+            window.invoke_remove_item(0);
+        }
+        settle();
+        assert_eq!(count_text(&window, "Add an item"), 1);
+    }
+
+    #[test]
+    fn undo_and_redo_are_reachable_in_fullscreen() {
+        let (window, app) = open();
+        window.invoke_remove_item(0);
+        press(&window, Key::F11);
+        assert_eq!(count_text(&window, "Undo"), 1);
+        assert_eq!(count_text(&window, "Redo"), 1);
+        assert_eq!(count_text(&window, "Exit fullscreen"), 1);
+        assert_eq!(count_text(&window, "restores Pizza"), 1);
+        assert_eq!(app.wheel.borrow().items().len(), 7);
     }
 
     #[test]

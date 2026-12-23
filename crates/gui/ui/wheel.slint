@@ -60,6 +60,7 @@ export component Wheel {
     in property <angle> rotation;
     in property <bool> spinning;
     in property <bool> can-spin;
+    in property <bool> empty;
     in property <string> winner-path;
     pure callback frame-slice(int, duration) -> SliceView;
     callback spin();
@@ -170,6 +171,14 @@ export component Wheel {
             font-size: root.hub-size * 0.24;
             font-weight: 700;
         }
+    }
+
+    if root.empty: Text {
+        x: (root.width - self.width) / 2;
+        y: (root.height + root.hub-size) / 2 + 12px;
+        text: "Add an item to spin";
+        color: Palette.foreground;
+        font-size: 16px;
     }
 
     touch := TouchArea {

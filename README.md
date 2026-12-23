@@ -26,8 +26,8 @@ the app shows an error message and closes.
 - **Effect** (in Settings): **Confetti**, **Fireworks**, **Light rays**,
   **Random** (one of the three each time) or **None**. **Amount** sets how
   much of it you see, from 1 to 10. Effects last 4 seconds.
-- **Big result** (in Settings): turn the pop-up off to see the winner, with
-  **Keep** and **Remove**, under the wheel instead.
+- **Big result** (in Settings): turn the pop-up off to see the winner's name,
+  with **Keep** and **Remove**, in a small bar over the bottom of the wheel.
 - **Preview** (in Settings): plays the current effect and pop-up without
   spinning. The result does not change, and the pop-up closes by itself. An
   automatic removal waits until it has closed.
@@ -39,7 +39,8 @@ the app shows an error message and closes.
   winner is about to be removed, it is removed at once.
 - **Reset**: brings back all items removed after a win. Items removed with
   **×** stay removed, and added items stay.
-- **Fullscreen**: shows only the wheel and the result.
+- **Fullscreen**: shows only the wheel and the result, with **Undo** and
+  **Redo** in the top left corner.
 - **Add an item**: type a name in the box on the right, then press Enter or
   **Add**.
 - **Remove an item**: press **×** next to it.

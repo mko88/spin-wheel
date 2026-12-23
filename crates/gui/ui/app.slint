@@ -17,9 +17,10 @@ enum PanelPage {
     settings,
 }
 
+// For screen readers.
 global Captions {
     pure public function winner(result: ResultKind) -> string {
-        result == ResultKind.removing ? "Winner · removing…" : result == ResultKind.removed ? "Winner · removed" : "Winner"
+        result == ResultKind.removing ? "Winner, about to be removed" : result == ResultKind.removed ? "Winner, removed" : "Winner"
     }
 }
 
@@ -104,99 +105,73 @@ component HistoryButton {
     }
 }
 
+// Lies over the bottom of the wheel.
 component ResultBar {
     in property <ResultKind> result;
-    in property <bool> spinning;
-    in property <bool> can-spin;
     in property <ItemView> winner;
-    in property <bool> show-history;
-    in property <bool> can-undo;
-    in property <string> undo-name;
-    in property <bool> can-redo;
-    in property <string> redo-name;
+    in property <length> widest;
     callback keep();
     callback remove();
-    callback undo();
-    callback redo();
 
-    height: 64px;
+    private property <length> room: root.widest - 40px;
 
-    HorizontalLayout {
-        alignment: center;
-        spacing: 12px;
+    width: clamp(measure.preferred-width + 41px, 200px, root.widest);
+    height: content.preferred-height;
 
-        if root.result == ResultKind.none: Text {
-            text: root.spinning ? "Spinning…" : root.can-spin ? "Click the wheel or press Space to spin" : "Add an item to spin the wheel";
-            color: Palette.foreground;
-            opacity: 0.75;
-            font-size: 16px;
-            vertical-alignment: center;
-            horizontal-alignment: center;
-            overflow: elide;
-        }
-        if root.result != ResultKind.none: Rectangle {
-            min-width: 110px;
-            background: root.winner.fill;
-            border-radius: 12px;
-            VerticalLayout {
-                padding: 8px;
-                padding-left: 28px;
-                padding-right: 28px;
+    // Width of the name on one line.
+    measure := Text {
+        x: 0;
+        y: 0;
+        visible: false;
+        text: root.winner.name;
+        font-size: name.font-size;
+        font-family: name.font-family;
+        font-weight: name.font-weight;
+        font-italic: name.font-italic;
+    }
+
+    Rectangle {
+        background: root.winner.fill;
+        border-radius: 12px;
+        border-width: 2px;
+        border-color: root.winner.ink;
+        drop-shadow-blur: 12px;
+        drop-shadow-offset-y: 3px;
+        drop-shadow-color: #00000060;
+
+        content := VerticalLayout {
+            padding: 8px;
+            padding-left: 20px;
+            padding-right: 20px;
+            spacing: 8px;
+            name := Text {
+                text: root.winner.name;
+                color: root.winner.ink;
+                font-size: 20px;
+                font-family: root.winner.family;
+                font-weight: root.winner.weight > 0 ? root.winner.weight : 700;
+                font-italic: root.winner.italic;
+                horizontal-alignment: center;
+                wrap: measure.preferred-width > root.room ? word-wrap : no-wrap;
+                overflow: elide;
+                max-lines: 2;
+                accessible-label: Captions.winner(root.result) + ": " + root.winner.name;
+            }
+            if root.result == ResultKind.asking: HorizontalLayout {
                 alignment: center;
-                Text {
-                    text: Captions.winner(root.result);
-                    color: root.winner.ink;
-                    font-size: 12px;
-                    horizontal-alignment: center;
-                    overflow: elide;
+                spacing: 12px;
+                Button {
+                    text: "Keep";
+                    clicked => {
+                        root.keep();
+                    }
                 }
-                Text {
-                    text: root.winner.name;
-                    color: root.winner.ink;
-                    font-size: 24px;
-                    font-family: root.winner.family;
-                    font-weight: root.winner.weight > 0 ? root.winner.weight : 700;
-                    font-italic: root.winner.italic;
-                    horizontal-alignment: center;
-                    overflow: elide;
-                    accessible-label: "Winner: " + root.winner.name;
+                Button {
+                    text: "Remove";
+                    clicked => {
+                        root.remove();
+                    }
                 }
-            }
-        }
-        if root.result == ResultKind.asking: Button {
-            cross-axis-self-alignment: center;
-            text: "Keep";
-            clicked => {
-                root.keep();
-            }
-        }
-        if root.result == ResultKind.asking: Button {
-            cross-axis-self-alignment: center;
-            text: "Remove";
-            clicked => {
-                root.remove();
-            }
-        }
-        if root.show-history: HistoryButton {
-            cross-axis-self-alignment: center;
-            max-width: 240px;
-            text: "Undo";
-            verb: "restores";
-            name: root.undo-name;
-            enabled: root.can-undo;
-            clicked => {
-                root.undo();
-            }
-        }
-        if root.show-history: HistoryButton {
-            cross-axis-self-alignment: center;
-            max-width: 240px;
-            text: "Redo";
-            verb: "removes";
-            name: root.redo-name;
-            enabled: root.can-redo;
-            clicked => {
-                root.redo();
             }
         }
     }
@@ -418,7 +393,7 @@ export component AppWindow inherits Window {
     in property <bool> animating;
     in property <[color]> effect-colors;
     in property <bool> big-result;
-    // The big result announced this win, so the row under the wheel does not.
+    // The big result announced this win, so the bar does not.
     in property <bool> big-win;
     in property <bool> big-preview;
     in property <ItemView> big-item;
@@ -470,6 +445,7 @@ export component AppWindow inherits Window {
     out property <angle> wheel-rotation: wheel.rotation;
     out property <length> wheel-width: wheel.width;
     out property <length> wheel-height: wheel.height;
+    out property <length> wheel-y: wheel.absolute-position.y;
 
     function change-win-look() {
         root.win-look-changed(root.win-effect, root.win-amount, root.show-big-result);
@@ -628,7 +604,6 @@ export component AppWindow inherits Window {
             Rectangle {
                 horizontal-stretch: 1;
                 VerticalLayout {
-                    spacing: 12px;
                     wheel := Wheel {
                         slices: root.slices;
                         rotation: (root.spinning || root.moving ? root.frame-angle(animation-tick()) : root.rest-angle) * 1deg;
@@ -638,32 +613,10 @@ export component AppWindow inherits Window {
                         }
                         spinning: root.spinning;
                         can-spin: root.can-spin;
+                        empty: root.items.length == 0;
                         winner-path: root.moving ? root.frame-winner-path(animation-tick()) : root.winner-path;
                         spin => {
                             root.start-spin();
-                        }
-                    }
-                    ResultBar {
-                        result: root.big-win ? ResultKind.none : root.result;
-                        spinning: root.spinning;
-                        can-spin: root.can-spin;
-                        winner: root.winner;
-                        show-history: root.full-screen;
-                        can-undo: root.can-undo;
-                        undo-name: root.undo-name;
-                        can-redo: root.can-redo;
-                        redo-name: root.redo-name;
-                        keep => {
-                            root.answer-keep();
-                        }
-                        remove => {
-                            root.answer-remove();
-                        }
-                        undo => {
-                            root.start-undo();
-                        }
-                        redo => {
-                            root.start-redo();
                         }
                     }
                 }
@@ -680,11 +633,25 @@ export component AppWindow inherits Window {
                     }
                 }
 
+                if root.result != ResultKind.none && !root.big-win: ResultBar {
+                    x: (parent.width - self.width) / 2;
+                    y: parent.height - self.height;
+                    widest: parent.width;
+                    result: root.result;
+                    winner: root.winner;
+                    keep => {
+                        root.answer-keep();
+                    }
+                    remove => {
+                        root.answer-remove();
+                    }
+                }
+
                 if root.big-result: BigResult {
                     x: 0;
                     y: 0;
                     width: parent.width;
-                    height: wheel.height;
+                    height: parent.height;
                     item: root.big-item;
                     caption: root.big-preview ? "Preview" : Captions.winner(root.result);
                     asking: !root.big-preview && root.result == ResultKind.asking;
@@ -934,6 +901,32 @@ export component AppWindow inherits Window {
             }
         }
 
+        // In the corners, beside the wheel.
+        if root.full-screen: VerticalLayout {
+            x: 20px;
+            y: 20px;
+            width: 240px;
+            height: self.preferred-height;
+            spacing: 8px;
+            HistoryButton {
+                text: "Undo";
+                verb: "restores";
+                name: root.undo-name;
+                enabled: root.can-undo;
+                clicked => {
+                    root.start-undo();
+                }
+            }
+            HistoryButton {
+                text: "Redo";
+                verb: "removes";
+                name: root.redo-name;
+                enabled: root.can-redo;
+                clicked => {
+                    root.start-redo();
+                }
+            }
+        }
         if root.full-screen: Button {
             x: root.width - self.width - 20px;
             y: 20px;

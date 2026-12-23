@@ -24,6 +24,7 @@ export component EffectOverlay {
 
 export component BigResult {
     in property <ItemView> item;
+    // For screen readers.
     in property <string> caption;
     in property <bool> asking;
     in property <float> scale: 1;
@@ -73,16 +74,9 @@ export component BigResult {
 
         content := VerticalLayout {
             padding: 32px;
-            padding-top: 20px;
+            padding-top: 24px;
             padding-bottom: 24px;
             spacing: 8px;
-            Text {
-                text: root.caption;
-                color: root.item.ink;
-                font-size: 16px;
-                horizontal-alignment: center;
-                overflow: elide;
-            }
             Text {
                 text: root.item.name;
                 color: root.item.ink;
@@ -94,7 +88,7 @@ export component BigResult {
                 vertical-alignment: center;
                 wrap: root.wraps ? word-wrap : no-wrap;
                 overflow: elide;
-                max-height: root.wraps ? root.size * 4.2 : root.size * 1.6;
+                max-lines: 3;
                 accessible-label: root.caption + ": " + root.item.name;
             }
             if root.asking: HorizontalLayout {
