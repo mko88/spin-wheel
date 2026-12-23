@@ -77,7 +77,7 @@ the app shows an error message and closes.
 
 ## What is saved
 
-Changes are saved by themselves within a second, and when the app closes:
+Changes are saved by themselves within two seconds, and when the app closes:
 
 - the items with their order, colours and fonts
 - **After a win**, **Effect**, **Amount** and **Big result**
@@ -95,6 +95,9 @@ empty.
 - If the file is damaged, the app keeps it as `wheel-damaged-1.json` (or the
   next free number) in the same folder and tells you. It uses the parts that it
   can read, or else the sample items.
+- If another program holds the file so that it cannot be opened, the app leaves
+  it as it is, starts with the sample items and does not save. Close the other
+  program, then start the app again.
 - A file from a newer version of the app is left as it is. The app then starts
   with the sample items and does not save.
 - If saving fails, a message over the wheel says so. The next change, or closing

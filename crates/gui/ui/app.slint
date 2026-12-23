@@ -121,6 +121,9 @@ component Message {
         drop-shadow-blur: 12px;
         drop-shadow-color: #00000040;
 
+        // Keeps clicks from the wheel.
+        TouchArea { }
+
         content := HorizontalLayout {
             padding: 12px;
             spacing: 12px;
@@ -180,6 +183,9 @@ component ResultBar {
         drop-shadow-blur: 12px;
         drop-shadow-offset-y: 3px;
         drop-shadow-color: #00000060;
+
+        // Keeps clicks from the wheel.
+        TouchArea { }
 
         content := VerticalLayout {
             padding: 8px;

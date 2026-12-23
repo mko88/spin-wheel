@@ -43,9 +43,11 @@ impl SpinWheel {
     pub fn to_json(&self) -> String {
         let mut wheel = self.clone();
         wheel.finish_removal();
+        let mut removed_ids: Vec<u64> = wheel.removals.iter().map(|r| r.id).collect();
+        removed_ids.sort_unstable();
         let place = |id: u64| {
-            let before = wheel.ids.partition_point(|i| *i < id);
-            before + wheel.removals.iter().filter(|r| r.id < id).count()
+            let before = |ids: &[u64]| ids.partition_point(|i| *i < id);
+            before(&wheel.ids) + before(&removed_ids)
         };
         let items: Vec<Value> = wheel.items.iter().map(item_to_json).collect();
         let removed: Vec<Value> = wheel
@@ -76,6 +78,8 @@ impl SpinWheel {
     /// Reads the text of [`to_json`](Self::to_json). Invalid parts do not
     /// affect the others.
     pub fn from_json(text: &str) -> Result<Loaded, LoadError> {
+        // Some editors add a byte-order mark.
+        let text = text.strip_prefix('\u{feff}').unwrap_or(text);
         let saved: Value = serde_json::from_str(text).map_err(|_| LoadError::Broken)?;
         match saved["version"].as_u64() {
             Some(VERSION) => {}
@@ -86,7 +90,7 @@ impl SpinWheel {
             .as_array()
             .ok_or(LoadError::Broken)?;
         let mut reader = Reader::default();
-        let mut entries: Vec<Entry> = items
+        let kept: Vec<Entry> = items
             .iter()
             .map(|v| Entry {
                 item: reader.item(v),
@@ -113,13 +117,19 @@ impl SpinWheel {
             })
             .collect();
         returning.sort_by_key(|(place, _)| *place);
+        let mut entries = Vec::with_capacity(kept.len() + returning.len());
+        let mut kept = kept.into_iter();
         for (place, entry) in returning {
-            let at = place.min(entries.len());
-            reader.repaired |= at != place;
-            // Two at one place: the earlier one moved on.
-            reader.repaired |= entries.get(at).is_some_and(|e| e.removal.is_some());
-            entries.insert(at, entry);
+            while entries.len() < place
+                && let Some(item) = kept.next()
+            {
+                entries.push(item);
+            }
+            // Behind its place if two have the same.
+            reader.repaired |= entries.len() != place;
+            entries.push(entry);
         }
+        entries.extend(kept);
 
         let none = Map::new();
         let settings = saved["settings"].as_object();
@@ -653,6 +663,31 @@ mod tests {
         let mut w = repair(&w.to_json().replace(r#""a""#, r#""""#));
         w.undo().unwrap();
         assert_eq!(names(&w), ["b", "c", "d"]);
+    }
+
+    #[test]
+    fn a_byte_order_mark_is_accepted() {
+        let text = used().to_json();
+        assert_eq!(load(&format!("\u{feff}{text}")).to_json(), text);
+    }
+
+    /// Takes minutes if the cost grows with the square.
+    #[test]
+    fn many_removals_are_quick() {
+        let mut w = SpinWheel::with_names(["a", "b"]);
+        let count = 100_000;
+        w.removals = (0..count)
+            .map(|i| Removal {
+                id: 2 + (i * 7) % count,
+                item: Item::new("x", Color::rgb(0)),
+                after_win: i % 2 == 0,
+            })
+            .collect();
+        w.next_id = count + 2;
+        let started = std::time::Instant::now();
+        let text = w.to_json();
+        assert_eq!(load(&text).to_json(), text);
+        assert!(started.elapsed().as_secs() < 30, "{:?}", started.elapsed());
     }
 
     #[test]

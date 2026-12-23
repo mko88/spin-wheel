@@ -1,8 +1,9 @@
 # Later milestones
 
 - Two running copies overwrite each other's saved wheel: the last to save wins
-- Limit the number of saved removals: each one stays in the file until it is
-  undone or reset
+- Each removal stays in the file until it is undone or reset
+- When Windows shuts down or signs out, changes of the last two seconds can be
+  lost: the app does not handle the end of the session
 - Items: edit, reorder, disable, bulk paste
 - Weight editing
 - Animate the list row when an item is removed

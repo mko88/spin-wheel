@@ -5,16 +5,36 @@ use std::io::{self, ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread::JoinHandle;
+use std::time::Duration;
 
 use spin_wheel_core::{LoadError, Loaded, SpinWheel};
 
 const FILE: &str = "wheel.json";
 
-/// What the app starts with.
+/// Tries to open a file that another program holds, or to replace it.
+const TRIES: u32 = 10;
+const TRY_AGAIN: Duration = Duration::from_millis(100);
+
+enum Found {
+    /// A good file, or none yet.
+    Fine,
+    Repaired,
+    Damaged,
+    Newer,
+    Unopened(io::Error),
+}
+
+/// The file as it was found. Nothing on disk changes before
+/// [`settle`](Self::settle).
+pub struct Stored {
+    /// `None` without a folder.
+    path: Option<PathBuf>,
+    found: Found,
+}
+
+/// How to go on after reading.
 #[derive(Default)]
-pub struct Start {
-    /// `None` for the sample items.
-    pub wheel: Option<SpinWheel>,
+pub struct Settled {
     /// For the user, empty if all is well.
     pub notice: String,
     /// Where to save, `None` not to.
@@ -23,74 +43,125 @@ pub struct Start {
     pub changed: bool,
 }
 
-/// Reads the wheel saved in `folder`.
-pub fn load(folder: Option<PathBuf>) -> Start {
-    let Some(path) = folder.map(|f| f.join(FILE)) else {
-        return Start {
-            notice: "Windows did not name a folder for saved data. Changes will not be saved."
-                .into(),
-            ..Start::default()
+/// Reads the wheel saved in `folder`; no wheel stands for the sample items.
+/// Takes a second if the file cannot be opened.
+pub fn read(folder: Option<PathBuf>) -> (Option<SpinWheel>, Stored) {
+    let path = folder.map(|f| f.join(FILE));
+    let (wheel, found) = match &path {
+        None => (None, Found::Fine),
+        Some(path) => match retry(TRIES, || read_if_any(path)) {
+            Ok(None) => (None, Found::Fine),
+            Ok(Some(content)) => parse(content),
+            Err(e) => (None, Found::Unopened(e)),
+        },
+    };
+    (wheel, Stored { path, found })
+}
+
+fn read_if_any(path: &Path) -> io::Result<Option<Vec<u8>>> {
+    match fs::read(path) {
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        content => content.map(Some),
+    }
+}
+
+fn parse(content: Vec<u8>) -> (Option<SpinWheel>, Found) {
+    let Ok(text) = String::from_utf8(content) else {
+        return (None, Found::Damaged);
+    };
+    match SpinWheel::from_json(&text) {
+        Ok(Loaded { wheel, repaired }) => {
+            let found = if repaired {
+                Found::Repaired
+            } else {
+                Found::Fine
+            };
+            (Some(wheel), found)
+        }
+        Err(LoadError::NewerVersion) => (None, Found::Newer),
+        Err(LoadError::Broken) => (None, Found::Damaged),
+    }
+}
+
+fn retry<T>(tries: u32, mut act: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    for _ in 1..tries {
+        if let Ok(done) = act() {
+            return Ok(done);
+        }
+        std::thread::sleep(TRY_AGAIN);
+    }
+    act()
+}
+
+impl Stored {
+    /// Keeps a copy of a file that is not fully usable. Call it once the user
+    /// can see the notice.
+    pub fn settle(self) -> Settled {
+        let Some(path) = self.path else {
+            return Settled {
+                notice: "Windows did not name a folder for saved data. Changes will not be saved."
+                    .into(),
+                ..Settled::default()
+            };
         };
-    };
-    let text = match fs::read_to_string(&path) {
-        Err(e) if e.kind() == ErrorKind::NotFound => {
-            return Start {
-                path: Some(path),
-                ..Start::default()
-            };
-        }
-        text => text.ok(),
-    };
-    match text.as_deref().map(SpinWheel::from_json) {
-        Some(Ok(Loaded { wheel, repaired })) => {
-            let kept = repaired.then(|| copy_aside(&path));
-            let notice = match &kept {
-                None => String::new(),
-                Some(Ok(copy)) => format!(
-                    "Parts of your saved wheel could not be read. They were left out or set to \
-                     defaults. The original file is kept as {}",
-                    copy.display()
+        let file = path.display();
+        let (notice, save) = match self.found {
+            Found::Fine => (String::new(), true),
+            Found::Repaired => match copy_aside(&path) {
+                Ok(copy) => (
+                    format!(
+                        "Parts of your saved wheel could not be read. They were left out or set \
+                         to defaults. The original file is kept as {}",
+                        copy.display()
+                    ),
+                    true,
                 ),
-                Some(Err(e)) => format!(
-                    "Parts of your saved wheel could not be read, and the file could not be \
-                     copied ({e}). It stays as it is, so changes will not be saved: {}",
-                    path.display()
+                Err(e) => (
+                    format!(
+                        "Parts of your saved wheel could not be read, and the file could not be \
+                         copied ({e}). It stays as it is, so changes will not be saved: {file}"
+                    ),
+                    false,
                 ),
-            };
-            Start {
-                wheel: Some(wheel),
-                notice,
-                path: (!matches!(kept, Some(Err(_)))).then_some(path),
-                changed: repaired,
-            }
-        }
-        Some(Err(LoadError::NewerVersion)) => Start {
-            notice: format!(
-                "Your wheel was saved by a newer version of Spin Wheel. The file stays as it is, \
-                 so changes will not be saved: {}",
-                path.display()
+            },
+            Found::Damaged => match move_aside(&path) {
+                Ok(old) => (
+                    format!(
+                        "Your saved wheel could not be read, so here are the sample items. The \
+                         old file is kept as {}",
+                        old.display()
+                    ),
+                    true,
+                ),
+                Err(e) => (
+                    format!(
+                        "Your saved wheel could not be read or renamed ({e}). It stays as it is, \
+                         so changes will not be saved: {file}"
+                    ),
+                    false,
+                ),
+            },
+            Found::Newer => (
+                format!(
+                    "Your wheel was saved by a newer version of Spin Wheel. The file stays as it \
+                     is, so changes will not be saved: {file}"
+                ),
+                false,
             ),
-            ..Start::default()
-        },
-        Some(Err(LoadError::Broken)) | None => match move_aside(&path) {
-            Ok(old) => Start {
-                notice: format!(
-                    "Your saved wheel could not be read, so here are the sample items. The old \
-                     file is kept as {}",
-                    old.display()
+            Found::Unopened(ref e) => (
+                format!(
+                    "Your saved wheel could not be opened ({e}), so here are the sample items. \
+                     The file stays as it is, so changes will not be saved. Close other programs \
+                     that use it, then start the app again: {file}"
                 ),
-                path: Some(path),
-                ..Start::default()
-            },
-            Err(e) => Start {
-                notice: format!(
-                    "Your saved wheel could not be read or renamed ({e}). It stays as it is, so \
-                     changes will not be saved: {}",
-                    path.display()
-                ),
-                ..Start::default()
-            },
-        },
+                false,
+            ),
+        };
+        Settled {
+            notice,
+            changed: save && matches!(self.found, Found::Repaired),
+            path: save.then_some(path),
+        }
     }
 }
 
@@ -116,19 +187,24 @@ fn move_aside(path: &Path) -> io::Result<PathBuf> {
 fn copy_aside(path: &Path) -> io::Result<PathBuf> {
     let content = fs::read(path)?;
     let spare = spare_name(path)?;
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&spare)?;
-    file.write_all(&content)?;
-    file.sync_all()?;
+    create(&spare, |file| file.write_all(&content))?;
     Ok(spare)
+}
+
+/// A new file, complete on disk or not there at all.
+fn create(path: &Path, fill: impl FnOnce(&mut File) -> io::Result<()>) -> io::Result<()> {
+    let mut file = OpenOptions::new().write(true).create_new(true).open(path)?;
+    let filled = fill(&mut file).and_then(|()| file.sync_all());
+    drop(file);
+    filled.inspect_err(|_| {
+        let _ = fs::remove_file(path);
+    })
 }
 
 /// Replaces the file in one step.
 fn write(path: &Path, text: &str) -> io::Result<()> {
     let temp = write_temp(path, text)?;
-    fs::rename(&temp, path).inspect_err(|_| {
+    retry(TRIES, || fs::rename(&temp, path)).inspect_err(|_| {
         let _ = fs::remove_file(&temp);
     })
 }
@@ -245,6 +321,8 @@ pub fn folder() -> Option<PathBuf> {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Instant;
+
     use tempfile::{TempDir, tempdir};
 
     use super::*;
@@ -260,6 +338,28 @@ mod tests {
             .collect();
         names.sort();
         names
+    }
+
+    struct Start {
+        wheel: Option<SpinWheel>,
+        notice: String,
+        path: Option<PathBuf>,
+        changed: bool,
+    }
+
+    fn load(folder: Option<PathBuf>) -> Start {
+        let (wheel, stored) = read(folder);
+        let Settled {
+            notice,
+            path,
+            changed,
+        } = stored.settle();
+        Start {
+            wheel,
+            notice,
+            path,
+            changed,
+        }
     }
 
     fn load_in(dir: &TempDir) -> Start {
@@ -336,16 +436,117 @@ mod tests {
     }
 
     #[test]
-    fn nothing_is_saved_when_the_old_file_cannot_be_kept() {
+    fn a_file_that_cannot_be_opened_is_not_damaged() {
         let dir = tempdir().unwrap();
-        let file = dir.path().join("file");
-        fs::write(&file, "x").unwrap();
-        // Reading below a file fails, and so does renaming.
-        let start = load(Some(file));
+        // A folder cannot be read as a file.
+        fs::create_dir(dir.path().join(FILE)).unwrap();
+        let started = Instant::now();
+        let start = load_in(&dir);
+        assert!((500..5000).contains(&started.elapsed().as_millis()));
         assert!(start.wheel.is_none() && start.path.is_none());
-        assert!(start.notice.contains("not be saved"));
+        assert!(start.notice.contains("could not be opened"));
+        assert_eq!(files(&dir), [FILE]);
+
         let start = load(None);
         assert!(start.path.is_none() && start.notice.contains("not be saved"));
+    }
+
+    #[test]
+    fn a_file_that_opens_late_is_read() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join(FILE);
+        fs::create_dir(&path).unwrap();
+        let free = std::thread::spawn({
+            let path = path.clone();
+            move || {
+                std::thread::sleep(TRY_AGAIN * 3 / 2);
+                fs::remove_dir(&path).unwrap();
+                write(&path, &wheel().to_json()).unwrap();
+            }
+        });
+        // Until then there is a moment without a file, as on a first run.
+        let start = loop {
+            let start = load_in(&dir);
+            if start.wheel.is_some() {
+                break start;
+            }
+            assert!(start.path.is_some(), "{}", start.notice);
+        };
+        free.join().unwrap();
+        assert!(start.notice.is_empty() && start.path.is_some());
+    }
+
+    #[test]
+    fn reading_changes_nothing_on_disk() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join(FILE);
+        for text in ["{", &wheel().to_json().replace(r#""a""#, "3")] {
+            fs::write(&path, text).unwrap();
+            let _ = read(Some(dir.path().into()));
+            assert_eq!(files(&dir), [FILE]);
+            assert_eq!(fs::read_to_string(&path).unwrap(), text);
+        }
+    }
+
+    /// The file fits into the longest path, the name of a copy does not.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn nothing_is_saved_when_the_old_file_cannot_be_kept() {
+        let dir = tempdir().unwrap();
+        let mut folder = dir.path().to_path_buf();
+        while folder.as_os_str().len() < 4082 {
+            let left = 4082 - folder.as_os_str().len() - 1;
+            folder.push("x".repeat(if left > 200 { 100 } else { left }));
+        }
+        fs::create_dir_all(&folder).unwrap();
+        for (text, loaded) in [
+            (wheel().to_json().replace(r#""a""#, "3"), true),
+            ("{".into(), false),
+        ] {
+            fs::write(folder.join(FILE), &text).unwrap();
+            let start = load(Some(folder.clone()));
+            assert_eq!(start.wheel.is_some(), loaded);
+            assert!(start.path.is_none() && !start.changed);
+            assert!(start.notice.contains("changes will not be saved"));
+            assert_eq!(fs::read_to_string(folder.join(FILE)).unwrap(), text);
+        }
+    }
+
+    #[test]
+    fn a_partial_copy_is_deleted() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("copy");
+        let failed = create(&path, |file| {
+            file.write_all(b"half")?;
+            Err(io::Error::other("disk full"))
+        });
+        assert!(failed.is_err() && files(&dir).is_empty());
+        create(&path, |file| file.write_all(b"whole")).unwrap();
+        // Not the file of someone else.
+        assert!(create(&path, |file| file.write_all(b"new")).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "whole");
+    }
+
+    #[test]
+    fn replacing_a_held_file_is_retried() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join(FILE);
+        // A folder with content cannot be replaced.
+        fs::create_dir_all(path.join("x")).unwrap();
+        let saver = Saver::start(path.clone(), None, || {}).unwrap();
+        saver.save("new".into());
+        let free = std::thread::spawn({
+            let path = path.clone();
+            move || {
+                std::thread::sleep(TRY_AGAIN * 5 / 2);
+                fs::remove_dir_all(path).unwrap();
+            }
+        });
+        // As on exit.
+        assert!(saver.finish().unwrap().is_ok());
+        free.join().unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "new");
+        assert_eq!(files(&dir), [FILE]);
     }
 
     #[test]
