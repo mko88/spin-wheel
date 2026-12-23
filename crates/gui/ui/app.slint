@@ -1,4 +1,4 @@
-import { Slider, AboutSlint, Button, CheckBox, ComboBox, HorizontalBox, LineEdit, ListView, VerticalBox, Palette } from "std-widgets.slint";
+import { Slider, AboutSlint, Button, CheckBox, ComboBox, HorizontalBox, LineEdit, ListView, VerticalBox, Palette, TextEdit } from "std-widgets.slint";
 import { ItemView, SliceView, Wheel } from "wheel.slint";
 import { BigResult, EffectOverlay } from "celebration.slint";
 
@@ -32,6 +32,7 @@ struct SwatchView {
 
 component AboutDialog inherits PopupWindow {
     in property <string> version;
+    callback show-licences();
     width: 420px;
     close-policy: close-on-click-outside;
     Rectangle {
@@ -64,6 +65,44 @@ component AboutDialog inherits PopupWindow {
             }
             AboutSlint {
                 min-height: 150px;
+            }
+            HorizontalBox {
+                alignment: end;
+                Button {
+                    text: "Licences";
+                    clicked => {
+                        root.close();
+                        root.show-licences();
+                    }
+                }
+                Button {
+                    text: "Close";
+                    clicked => {
+                        root.close();
+                    }
+                }
+            }
+        }
+    }
+}
+
+component LicencesDialog inherits PopupWindow {
+    in property <string> text;
+    width: 640px;
+    close-policy: close-on-click-outside;
+    forward-focus: content;
+    Rectangle {
+        background: Palette.background;
+        border-radius: 8px;
+        border-width: 1px;
+        border-color: Palette.border;
+        drop-shadow-blur: 12px;
+        drop-shadow-color: #00000040;
+        VerticalBox {
+            content := TextEdit {
+                text: root.text;
+                read-only: true;
+                wrap: word-wrap;
             }
             HorizontalBox {
                 alignment: end;
@@ -457,6 +496,7 @@ export component AppWindow inherits Window {
     in property <bool> styled-by-user;
     in property <string> styled-font;
     in property <string> winner-path;
+    in property <string> licences;
     // About the saved wheel, empty for none.
     in-out property <string> notice;
     // Empty while saving works.
@@ -536,6 +576,10 @@ export component AppWindow inherits Window {
     function focus-main() {
         root.focused-row = -1;
         scope.focus();
+    }
+
+    public function show-about() {
+        about.show();
     }
 
     public function show-save-error(error: string) {
@@ -623,7 +667,7 @@ export component AppWindow inherits Window {
             MenuItem {
                 title: "About";
                 activated => {
-                    about.show();
+                    root.show-about();
                 }
             }
         }
@@ -633,6 +677,16 @@ export component AppWindow inherits Window {
         x: (root.width - self.width) / 2;
         y: 40px;
         version: root.version;
+        show-licences => {
+            licences.show();
+        }
+    }
+
+    licences := LicencesDialog {
+        x: (root.width - self.width) / 2;
+        y: 20px;
+        height: min(480px, root.height - 40px);
+        text: root.licences;
     }
 
     scope := FocusScope {

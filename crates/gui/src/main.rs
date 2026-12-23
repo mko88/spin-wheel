@@ -6,7 +6,6 @@ mod startup_error;
 mod store;
 
 use std::cell::{Cell, RefCell};
-use std::io;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::rc::{Rc, Weak};
@@ -22,11 +21,16 @@ use spin_wheel_core::{
     WheelView, WinEffect, WinLook, WinnerStatus, is_valid_name,
 };
 
-use store::{Saver, Settled, Stored};
+use store::{SaveError, Saver, Settled, Stored};
 
 slint::include_modules!();
 
 const VERSION: &str = env!("SPIN_WHEEL_VERSION");
+const LICENCES: &str = concat!(
+    include_str!("../../../LICENSES/canvas-confetti.txt"),
+    "\n\n",
+    include_str!("../../../LICENSES/fireworks-js.txt"),
+);
 /// Limit for the image of an effect made of light, a quarter of 1920 x 1080.
 const MAX_LIGHT_PIXELS: f32 = 960.0 * 540.0;
 /// Half the viewbox size of the slice paths in wheel.slint.
@@ -156,12 +160,13 @@ impl App {
         let Settled {
             notice,
             path,
+            new,
             changed,
         } = stored.settle();
         let mut notices = vec![notice];
         if let Some(path) = path {
             let current = (!changed).then(|| self.text.borrow().clone());
-            let started = Saver::start(path, current, || {
+            let started = Saver::start(path, new, current, || {
                 let _ = slint::invoke_from_event_loop(|| {
                     if let Some(app) = APP.with_borrow(Weak::upgrade) {
                         app.show_save_result();
@@ -183,18 +188,28 @@ impl App {
     /// Shows whether the last save worked.
     fn show_save_result(&self) {
         let result = self.saver.borrow().as_ref().and_then(Saver::result);
-        if let (Some(result), Some(window)) = (result, self.window.upgrade()) {
-            window.invoke_show_save_error(match result {
-                Ok(()) => SharedString::new(),
-                Err(e) => slint::format!(
+        let (Some(result), Some(window)) = (result, self.window.upgrade()) else {
+            return;
+        };
+        let error = match result {
+            Ok(()) => SharedString::new(),
+            Err(e @ SaveError::Appeared(_)) => {
+                self.saver.take();
+                let notices = [window.get_notice().into(), e.to_string()];
+                window.set_notice(join_notices(&notices).into());
+                SharedString::new()
+            }
+            Err(SaveError::Failed(e)) => {
+                slint::format!(
                     "Your changes could not be saved ({e}). The next change tries again."
-                ),
-            });
-        }
+                )
+            }
+        };
+        window.invoke_show_save_error(error);
     }
 
     /// Saves what is not saved yet and stops saving.
-    fn close(&self) -> io::Result<()> {
+    fn close(&self) -> Result<(), SaveError> {
         self.save();
         let saver = self.saver.take();
         saver.and_then(Saver::finish).unwrap_or(Ok(()))
@@ -429,6 +444,8 @@ fn light_image(
     };
     let mut pixels = SharedPixelBuffer::<Rgba8Pixel>::new(columns as u32, rows as u32);
     effect.draw_light(elapsed, stage, columns as usize, pixels.make_mut_bytes());
+    // femtovg blends premultiplied colour as `source + (1 - alpha) * behind`, so
+    // light with low alpha adds.
     slint::Image::from_rgba8_premultiplied(pixels)
 }
 
@@ -491,6 +508,7 @@ fn create(
 ) -> Result<(AppWindow, Rc<App>), slint::PlatformError> {
     let window = AppWindow::new()?;
     window.set_version(VERSION.into());
+    window.set_licences(LICENCES.into());
 
     let (wheel, stored) = store::read(folder);
     let wheel = wheel.unwrap_or_else(|| SpinWheel::with_names(SAMPLES));
@@ -699,7 +717,7 @@ mod tests {
     use i_slint_core::accessibility::AccessibleStringProperty;
     use i_slint_core::item_tree::{ItemRc, ItemTreeVTable, ParentItemTraversalMode};
     use i_slint_core::items::{
-        Clip, ComplexText, ImageItem, ItemVTable, Path as PathItem, SimpleText,
+        Clip, ComplexText, ImageItem, ItemVTable, Path as PathItem, SimpleText, TextInput,
     };
     use i_slint_core::window::WindowInner;
     use slint::Model;
@@ -966,7 +984,7 @@ mod tests {
             (5000.0, 900.0, 3.0),
         ] {
             let (columns, rows) = size(width, height, scale);
-            assert!((columns * rows) as f32 <= MAX_LIGHT_PIXELS * 1.01);
+            assert!((columns * rows) as f32 <= 518_400.0 * 1.01);
             assert!((columns as f32 / rows as f32 - width / height).abs() < 0.03);
         }
         assert_eq!(size(0.0, 0.0, 1.0), (0, 0));
@@ -1661,6 +1679,68 @@ mod tests {
         i_slint_backend_testing::mock_elapsed_time(SAVE_DELAY * 2);
         app.close().unwrap();
         assert_eq!(saved(dir.path()).unwrap(), newer);
+    }
+
+    #[test]
+    fn a_wheel_that_appears_later_is_kept() {
+        let other = SpinWheel::with_names(["other"]).to_json();
+        for closing in [false, true] {
+            let dir = tempdir().unwrap();
+            let (window, app) = open_with(dir.path());
+            std::fs::write(dir.path().join("wheel.json"), &other).unwrap();
+            assert!(window.invoke_add_item("one".into()));
+            if closing {
+                assert!(matches!(app.close(), Err(SaveError::Appeared(_))));
+            } else {
+                window.set_notice("before".into());
+                wait_for_save(&app, || window.get_notice() != "before");
+                assert_eq!(count_text(&window, "before\n\nA saved wheel"), 1);
+                assert!(window.get_notice().contains("Start the app again"));
+                assert!(window.get_save_error().is_empty());
+                assert!(app.saver.borrow().is_none());
+                assert!(window.invoke_add_item("two".into()));
+                i_slint_backend_testing::mock_elapsed_time(SAVE_LIMIT * 2);
+                app.close().unwrap();
+            }
+            assert_eq!(saved(dir.path()).unwrap(), other);
+            assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+            let (_window, app) = open_with(dir.path());
+            assert_eq!(item_names(&app), ["other"]);
+        }
+    }
+
+    #[test]
+    fn licences_open_from_about() {
+        let (window, app) = open();
+        let popups = || {
+            let inner = WindowInner::from_pub(window.window());
+            let open = inner.active_popups();
+            open.iter().map(|p| p.component.clone()).collect::<Vec<_>>()
+        };
+        window.invoke_show_about();
+        settle();
+        assert_eq!(popups().len(), 1);
+        press(&window, Key::Tab);
+        press(&window, Key::Return);
+        let shown = popups();
+        assert_eq!(shown.len(), 1);
+        let text = RefCell::new(String::new());
+        ItemRc::new_root(shown[0].clone()).visit_descendants(|item| {
+            if let Some(input) = item.downcast::<TextInput>() {
+                assert!(input.as_pin_ref().read_only());
+                text.borrow_mut().push_str(&input.as_pin_ref().text());
+            }
+            ControlFlow::<()>::Continue(())
+        });
+        for file in ["canvas-confetti", "fireworks-js"] {
+            let path = format!("../../LICENSES/{file}.txt");
+            let notice = std::fs::read_to_string(path).unwrap();
+            assert!(notice.contains("Copyright (c)"));
+            assert!(text.borrow().contains(&notice));
+        }
+        press(&window, Key::Escape);
+        assert!(popups().is_empty());
+        assert_space_spins(&window, &app);
     }
 
     #[test]

@@ -671,23 +671,29 @@ mod tests {
         assert_eq!(load(&format!("\u{feff}{text}")).to_json(), text);
     }
 
-    /// Takes minutes if the cost grows with the square.
+    /// Compares sizes, so the speed of the machine does not matter.
     #[test]
     fn many_removals_are_quick() {
-        let mut w = SpinWheel::with_names(["a", "b"]);
-        let count = 100_000;
-        w.removals = (0..count)
-            .map(|i| Removal {
-                id: 2 + (i * 7) % count,
-                item: Item::new("x", Color::rgb(0)),
-                after_win: i % 2 == 0,
-            })
-            .collect();
-        w.next_id = count + 2;
-        let started = std::time::Instant::now();
-        let text = w.to_json();
-        assert_eq!(load(&text).to_json(), text);
-        assert!(started.elapsed().as_secs() < 30, "{:?}", started.elapsed());
+        let run = |count: u64| {
+            let mut w = SpinWheel::with_names(["a", "b"]);
+            w.removals = (0..count)
+                .map(|i| Removal {
+                    id: 2 + (i * 7) % count,
+                    item: Item::new("x", Color::rgb(0)),
+                    after_win: i % 2 == 0,
+                })
+                .collect();
+            w.next_id = count + 2;
+            let started = std::time::Instant::now();
+            let text = w.to_json();
+            assert_eq!(load(&text).to_json(), text);
+            started.elapsed()
+        };
+        // Eight times as many take 64 times as long if the cost is quadratic.
+        let times: Vec<_> = (0..3).map(|_| (run(12_500), run(100_000))).collect();
+        let few = times.iter().map(|t| t.0).min().unwrap();
+        let many = times.iter().map(|t| t.1).min().unwrap();
+        assert!(many < few * 24, "{few:?} {many:?}");
     }
 
     #[test]

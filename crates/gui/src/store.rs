@@ -1,5 +1,6 @@
 //! The saved wheel on disk.
 
+use std::fmt;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, ErrorKind, Write};
 use std::path::{Path, PathBuf};
@@ -16,8 +17,9 @@ const TRIES: u32 = 10;
 const TRY_AGAIN: Duration = Duration::from_millis(100);
 
 enum Found {
-    /// A good file, or none yet.
     Fine,
+    /// No file, or a folder that is offline.
+    Missing,
     Repaired,
     Damaged,
     Newer,
@@ -39,6 +41,8 @@ pub struct Settled {
     pub notice: String,
     /// Where to save, `None` not to.
     pub path: Option<PathBuf>,
+    /// No file is there, so the first save must not replace one.
+    pub new: bool,
     /// The file does not match the wheel yet.
     pub changed: bool,
 }
@@ -46,11 +50,18 @@ pub struct Settled {
 /// Reads the wheel saved in `folder`; no wheel stands for the sample items.
 /// Takes a second if the file cannot be opened.
 pub fn read(folder: Option<PathBuf>) -> (Option<SpinWheel>, Stored) {
+    read_with(folder, read_if_any)
+}
+
+fn read_with(
+    folder: Option<PathBuf>,
+    mut open: impl FnMut(&Path) -> io::Result<Option<Vec<u8>>>,
+) -> (Option<SpinWheel>, Stored) {
     let path = folder.map(|f| f.join(FILE));
     let (wheel, found) = match &path {
         None => (None, Found::Fine),
-        Some(path) => match retry(TRIES, || read_if_any(path)) {
-            Ok(None) => (None, Found::Fine),
+        Some(path) => match retry(TRIES, || open(path)) {
+            Ok(None) => (None, Found::Missing),
             Ok(Some(content)) => parse(content),
             Err(e) => (None, Found::Unopened(e)),
         },
@@ -106,7 +117,7 @@ impl Stored {
         };
         let file = path.display();
         let (notice, save) = match self.found {
-            Found::Fine => (String::new(), true),
+            Found::Fine | Found::Missing => (String::new(), true),
             Found::Repaired => match copy_aside(&path) {
                 Ok(copy) => (
                     format!(
@@ -160,6 +171,7 @@ impl Stored {
         Settled {
             notice,
             changed: save && matches!(self.found, Found::Repaired),
+            new: save && matches!(self.found, Found::Missing | Found::Damaged),
             path: save.then_some(path),
         }
     }
@@ -209,6 +221,49 @@ fn write(path: &Path, text: &str) -> io::Result<()> {
     })
 }
 
+/// Creates the file in one step, unless there is one by now.
+fn write_new(path: &Path, text: &str) -> Result<(), SaveError> {
+    let temp = write_temp(path, text)?;
+    let created = retry(TRIES, || match rename_new(&temp, path) {
+        Err(e) if e.kind() == ErrorKind::AlreadyExists => Ok(false),
+        done => done.map(|()| true),
+    });
+    if !matches!(created, Ok(true)) {
+        let _ = fs::remove_file(&temp);
+    }
+    if created? {
+        Ok(())
+    } else {
+        Err(SaveError::Appeared(path.into()))
+    }
+}
+
+/// Atomic; fails with `AlreadyExists` if `to` exists.
+#[cfg(windows)]
+fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
+    use windows::Win32::Storage::FileSystem::{MOVE_FILE_FLAGS, MoveFileExW};
+    use windows::core::HSTRING;
+
+    // SAFETY: both strings are NUL-terminated and outlive the call.
+    let moved = unsafe {
+        MoveFileExW(
+            &HSTRING::from(from),
+            &HSTRING::from(to),
+            MOVE_FILE_FLAGS::default(),
+        )
+    };
+    // The low half of the HRESULT is the Win32 error.
+    moved.map_err(|e| io::Error::from_raw_os_error(e.code().0 & 0xffff))
+}
+
+/// Atomic; fails with `AlreadyExists` if `to` exists.
+#[cfg(not(windows))]
+fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
+    fs::hard_link(from, to)?;
+    let _ = fs::remove_file(from);
+    Ok(())
+}
+
 /// The new content beside `path`, complete on disk.
 fn write_temp(path: &Path, text: &str) -> io::Result<PathBuf> {
     if let Some(folder) = path.parent() {
@@ -227,20 +282,50 @@ fn write_temp(path: &Path, text: &str) -> io::Result<PathBuf> {
     Ok(temp)
 }
 
+#[derive(Debug)]
+pub enum SaveError {
+    /// A file that was not there at the start. Saving has stopped.
+    Appeared(PathBuf),
+    Failed(io::Error),
+}
+
+impl From<io::Error> for SaveError {
+    fn from(e: io::Error) -> Self {
+        Self::Failed(e)
+    }
+}
+
+impl fmt::Display for SaveError {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        match self {
+            Self::Appeared(path) => write!(
+                f,
+                "A saved wheel that could not be found at the start is there now. It stays as it \
+                 is, so your changes since the start are not saved. Start the app again to use \
+                 it: {}",
+                path.display()
+            ),
+            Self::Failed(e) => e.fmt(f),
+        }
+    }
+}
+
 /// Writes on its own thread, so that a slow disk does not hold up the window.
 pub struct Saver {
     texts: Sender<String>,
-    results: Receiver<io::Result<()>>,
+    results: Receiver<Result<(), SaveError>>,
     thread: JoinHandle<()>,
     #[cfg(test)]
     requests: std::cell::Cell<u32>,
 }
 
 impl Saver {
-    /// `current` is the text that needs no saving. `done` runs on the thread
+    /// `new` keeps the first save from replacing a file. `current` is the text
+    /// that needs no saving. `done` runs on the thread
     /// after each save, when its result is ready.
     pub fn start(
         path: PathBuf,
+        mut new: bool,
         mut current: Option<String>,
         done: impl Fn() + Send + 'static,
     ) -> io::Result<Self> {
@@ -252,10 +337,22 @@ impl Saver {
                 let result = if current.as_ref() == Some(&text) {
                     Ok(())
                 } else {
-                    write(&path, &text).inspect(|()| current = Some(text))
+                    let written = if new {
+                        write_new(&path, &text)
+                    } else {
+                        write(&path, &text).map_err(SaveError::from)
+                    };
+                    written.inspect(|()| {
+                        new = false;
+                        current = Some(text);
+                    })
                 };
+                let stop = matches!(result, Err(SaveError::Appeared(_)));
                 let _ = sender.send(result);
                 done();
+                if stop {
+                    break;
+                }
             }
         };
         Ok(Self {
@@ -279,15 +376,15 @@ impl Saver {
     }
 
     /// Outcome of the latest save since the last call.
-    pub fn result(&self) -> Option<io::Result<()>> {
+    pub fn result(&self) -> Option<Result<(), SaveError>> {
         self.results.try_iter().last()
     }
 
     /// Waits for the saves to end. Outcome of the last one, if not yet seen.
-    pub fn finish(self) -> Option<io::Result<()>> {
+    pub fn finish(self) -> Option<Result<(), SaveError>> {
         drop(self.texts);
         if self.thread.join().is_err() {
-            return Some(Err(io::Error::other("saving stopped unexpectedly")));
+            return Some(Err(io::Error::other("saving stopped unexpectedly").into()));
         }
         self.results.try_iter().last()
     }
@@ -344,20 +441,26 @@ mod tests {
         wheel: Option<SpinWheel>,
         notice: String,
         path: Option<PathBuf>,
+        new: bool,
         changed: bool,
     }
 
     fn load(folder: Option<PathBuf>) -> Start {
-        let (wheel, stored) = read(folder);
+        start(read(folder))
+    }
+
+    fn start((wheel, stored): (Option<SpinWheel>, Stored)) -> Start {
         let Settled {
             notice,
             path,
+            new,
             changed,
         } = stored.settle();
         Start {
             wheel,
             notice,
             path,
+            new,
             changed,
         }
     }
@@ -371,6 +474,7 @@ mod tests {
         let dir = tempdir().unwrap();
         let start = load(Some(dir.path().join("new")));
         assert!(start.wheel.is_none() && start.notice.is_empty() && !start.changed);
+        assert!(start.new);
         assert_eq!(start.path, Some(dir.path().join("new").join(FILE)));
         assert!(files(&dir).is_empty());
     }
@@ -382,7 +486,7 @@ mod tests {
             write(&dir.path().join(FILE), &wheel.to_json()).unwrap();
             let start = load_in(&dir);
             assert_eq!(start.wheel.unwrap().items(), wheel.items());
-            assert!(start.notice.is_empty() && !start.changed);
+            assert!(start.notice.is_empty() && !start.changed && !start.new);
             assert_eq!(files(&dir), [FILE]);
         }
     }
@@ -396,7 +500,7 @@ mod tests {
         for (i, content) in contents.into_iter().enumerate() {
             fs::write(&path, content).unwrap();
             let start = load_in(&dir);
-            assert!(start.wheel.is_none() && start.path.is_some());
+            assert!(start.wheel.is_none() && start.path.is_some() && start.new);
             let old = dir.path().join(format!("wheel-damaged-{}.json", i + 1));
             assert!(start.notice.contains(old.to_str().unwrap()));
             assert_eq!(fs::read(old).unwrap(), content);
@@ -415,7 +519,7 @@ mod tests {
         fs::write(&older, "older").unwrap();
         let start = load_in(&dir);
         assert_eq!(start.wheel.unwrap().items().len(), 1);
-        assert!(start.changed && start.path.is_some());
+        assert!(start.changed && start.path.is_some() && !start.new);
         let copy = dir.path().join("wheel-damaged-2.json");
         assert!(start.notice.contains(copy.to_str().unwrap()));
         assert_eq!(fs::read_to_string(copy).unwrap(), text);
@@ -455,25 +559,88 @@ mod tests {
     fn a_file_that_opens_late_is_read() {
         let dir = tempdir().unwrap();
         let path = dir.path().join(FILE);
+        // A folder cannot be read as a file.
         fs::create_dir(&path).unwrap();
-        let free = std::thread::spawn({
-            let path = path.clone();
-            move || {
-                std::thread::sleep(TRY_AGAIN * 3 / 2);
-                fs::remove_dir(&path).unwrap();
-                write(&path, &wheel().to_json()).unwrap();
-            }
-        });
-        // Until then there is a moment without a file, as on a first run.
-        let start = loop {
-            let start = load_in(&dir);
-            if start.wheel.is_some() {
-                break start;
-            }
-            assert!(start.path.is_some(), "{}", start.notice);
-        };
-        free.join().unwrap();
-        assert!(start.notice.is_empty() && start.path.is_some());
+        for free_at in [2, TRIES] {
+            let mut tries = 0;
+            let start = start(read_with(Some(dir.path().into()), |path| {
+                tries += 1;
+                if tries == free_at {
+                    fs::remove_dir(path).unwrap();
+                    write(path, &wheel().to_json()).unwrap();
+                }
+                read_if_any(path)
+            }));
+            assert_eq!(tries, free_at);
+            assert_eq!(start.wheel.unwrap().items().len(), 2);
+            assert!(start.notice.is_empty() && start.path.is_some() && !start.new);
+            fs::remove_file(&path).unwrap();
+            fs::create_dir(&path).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_file_that_appears_is_not_replaced() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join(FILE);
+        let saver = Saver::start(path.clone(), true, None, || {}).unwrap();
+        // Lets the first save end before the file appears again.
+        saver.save("first".into());
+        assert!(saver.finish().unwrap().is_ok());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "first");
+
+        let saver = Saver::start(path.clone(), true, None, || {}).unwrap();
+        saver.save("second".into());
+        let result = saver.results.recv().unwrap();
+        assert!(matches!(result, Err(SaveError::Appeared(p)) if p == path));
+        // Saving has stopped.
+        fs::remove_file(&path).unwrap();
+        saver.save("third".into());
+        assert!(saver.finish().is_none());
+        assert!(files(&dir).is_empty());
+    }
+
+    #[test]
+    fn later_saves_replace_the_new_file() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("new").join(FILE);
+        let saver = Saver::start(path.clone(), true, None, || {}).unwrap();
+        for text in ["one", "two"] {
+            saver.save(text.into());
+            assert!(saver.results.recv().unwrap().is_ok());
+            assert_eq!(fs::read_to_string(&path).unwrap(), text);
+        }
+        assert!(saver.finish().is_none());
+    }
+
+    #[test]
+    fn only_one_of_many_creates_the_file() {
+        let dir = tempdir().unwrap();
+        for round in 0..50 {
+            let path = dir.path().join(format!("{round}"));
+            let ready = std::sync::Barrier::new(8);
+            let created: Vec<String> = std::thread::scope(|scope| {
+                let all: Vec<_> = (0..8)
+                    .map(|i| {
+                        let (path, ready) = (&path, &ready);
+                        scope.spawn(move || {
+                            let temp = path.with_extension(format!("{i}.tmp"));
+                            fs::write(&temp, format!("{i}")).unwrap();
+                            ready.wait();
+                            match rename_new(&temp, path) {
+                                Ok(()) => Some(format!("{i}")),
+                                Err(e) => {
+                                    assert_eq!(e.kind(), ErrorKind::AlreadyExists);
+                                    None
+                                }
+                            }
+                        })
+                    })
+                    .collect();
+                all.into_iter().filter_map(|t| t.join().unwrap()).collect()
+            });
+            assert_eq!(created, [fs::read_to_string(&path).unwrap()]);
+        }
     }
 
     #[test]
@@ -533,7 +700,7 @@ mod tests {
         let path = dir.path().join(FILE);
         // A folder with content cannot be replaced.
         fs::create_dir_all(path.join("x")).unwrap();
-        let saver = Saver::start(path.clone(), None, || {}).unwrap();
+        let saver = Saver::start(path.clone(), false, None, || {}).unwrap();
         saver.save("new".into());
         let free = std::thread::spawn({
             let path = path.clone();
@@ -581,7 +748,7 @@ mod tests {
     fn saver_skips_what_is_already_saved() {
         let dir = tempdir().unwrap();
         let path = dir.path().join(FILE);
-        let start = || Saver::start(path.clone(), Some("a".into()), || {}).unwrap();
+        let start = || Saver::start(path.clone(), false, Some("a".into()), || {}).unwrap();
         let saver = start();
         saver.save("a".into());
         assert!(saver.finish().unwrap().is_ok());

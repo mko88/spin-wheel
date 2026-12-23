@@ -637,6 +637,15 @@ pub(crate) mod tests {
             assert!(!e.particles(layer, at, STAGE).is_empty());
             assert!(!e.particles(layer + CONFETTI_COLORS, at, STAGE).is_empty());
         }
+        for layer in 0..16 {
+            for p in e.particles(layer, at, STAGE) {
+                let Shape::Flake { a, b } = p.shape else {
+                    unreachable!()
+                };
+                // The bright side is the one that turns clockwise from a to b.
+                assert_eq!(a.0 * b.1 - a.1 * b.0 >= 0.0, layer >= 8);
+            }
+        }
         let (pieces, stage) = pieces(1.6, 2);
         let side = |t: f64| match pieces[0].at(t, stage).unwrap().shape {
             Shape::Flake { a, b } => a.0 * b.1 - a.1 * b.0 > 0.0,

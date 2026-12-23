@@ -102,6 +102,9 @@ empty.
   with the sample items and does not save.
 - If saving fails, a message over the wheel says so. The next change, or closing
   the app, tries again.
+- If no file was found at the start, for example because a network folder was
+  offline, and there is one by the first save, the app keeps it, tells you and
+  stops saving. Start the app again to use it.
 - If the app runs twice, the copy that saves last wins.
 
 ## Building
@@ -128,4 +131,5 @@ Applications License 2.0; the About dialog shows the Slint attribution.
 The confetti is based on
 [canvas-confetti](https://github.com/catdad/canvas-confetti) (ISC License) and
 the fireworks on [fireworks-js](https://github.com/crashmax-dev/fireworks-js)
-(MIT License). Their notices are in `LICENSES/`.
+(MIT License). Their notices are in `LICENSES/` and in the app under **Help →
+About → Licences**.

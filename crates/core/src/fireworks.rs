@@ -342,9 +342,9 @@ mod tests {
         }
     }
 
-    #[test]
-    fn sparks_glow_slow_down_and_leave_streaks() {
-        let f = Fireworks {
+    /// One spark that starts to the right after a second.
+    fn one_spark(flicker: u32) -> Fireworks {
+        Fireworks {
             bursts: vec![Burst {
                 at: 1.0,
                 rise: 0.5,
@@ -357,10 +357,15 @@ mod tests {
                     speed: 10.0,
                     decay: 0.015,
                     color: COLORS[3],
-                    flicker: 1,
+                    flicker,
                 }],
             }],
-        };
+        }
+    }
+
+    #[test]
+    fn sparks_glow_slow_down_and_leave_streaks() {
+        let f = one_spark(1);
         let right_end = |t: f64| {
             let picture = frame(&f, t);
             let lit = |p: &[u8; 4]| p[2] > 100;
@@ -382,6 +387,35 @@ mod tests {
             rows.max().unwrap()
         };
         assert!(brightest(at - 8) > 30 && brightest(at + 8) == 0);
+    }
+
+    #[test]
+    fn sparks_fall_steadily() {
+        let f = one_spark(1);
+        for t in [1.25, 1.6, 1.9] {
+            let picture = frame(&f, t);
+            let brightest = picture.iter().enumerate().max_by_key(|(_, p)| light(p));
+            let row = (brightest.unwrap().0 / SIZE.0) as f64;
+            // 1.5 of 600 pixels in each of 60 frames per second.
+            let expected = (0.4 + (t - 1.0) * 60.0 * 1.5 / 600.0) * SIZE.1 as f64;
+            assert!((row - expected).abs() < 3.0, "{t} {row} {expected}");
+        }
+    }
+
+    #[test]
+    fn sparks_flicker_mildly() {
+        let (one, other) = (one_spark(1), one_spark(2));
+        let total = |f: &Fireworks, t: f64| -> f64 {
+            frame(f, t).iter().map(|p| f64::from(light(p))).sum()
+        };
+        // Differences between two sparks that are otherwise the same.
+        let ratios: Vec<f64> = (0..20)
+            .map(|i| 1.2 + f64::from(i) * 0.03)
+            .map(|t| total(&one, t) / total(&other, t))
+            .collect();
+        assert!(ratios.iter().all(|r| (0.7..1.43).contains(r)), "{ratios:?}");
+        let apart = ratios.iter().filter(|r| (*r - 1.0).abs() > 0.03).count();
+        assert!(apart >= 8, "{ratios:?}");
     }
 
     #[test]

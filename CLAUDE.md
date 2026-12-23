@@ -40,7 +40,8 @@ The UI must be replaceable without rewriting logic.
 - Effect motion is a closed-form function of seed and elapsed time.
 - `to_json` and `from_json` turn the saved state into text and back; the text has
   a format version. Core never touches files. `crates/gui/src/store.rs` owns the
-  file, writes it on its own thread and never overwrites one it could not read.
+  file, writes it on its own thread and never overwrites one it could not read, or
+  one that appeared after none was found.
   Tests pass in a temp folder.
 - Core must compile for `wasm32-unknown-unknown`; `-Full` checks it.
 - `crates/gui` maps input to core calls and core state to drawing. Path
@@ -54,6 +55,9 @@ The UI must be replaceable without rewriting logic.
 
 FemtoVG (OpenGL) only. Do not enable `renderer-software`: it does not implement
 rotation, so the wheel would stand still and show the wrong winner.
+
+Fireworks rely on femtovg adding premultiplied colour with low alpha. After an
+upgrade of Slint or femtovg, recheck the blending and have the user look at them.
 
 ## Dev container only
 
