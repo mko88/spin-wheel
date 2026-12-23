@@ -987,7 +987,7 @@ mod tests {
     fn spin_settings_apply_from_the_next_spin() {
         let mut w = SpinWheel::with_names(["a", "b", "c"]);
         let length = w.start_spin(T0, 1).unwrap();
-        assert_eq!(length, Duration::from_secs(5));
+        assert!(length.abs_diff(Duration::from_secs(5)) <= Duration::from_secs(1));
         let before = w.angle(T0 + length / 3);
         let look = SpinLook {
             seconds: SpinSeconds::new(12).unwrap(),
@@ -996,7 +996,9 @@ mod tests {
         w.set_spin_look(look);
         assert_eq!((w.spin_look(), w.angle(T0 + length / 3)), (look, before));
         assert!(w.update(T0 + length));
-        assert_eq!(w.start_spin(T0 + length, 1), Some(Duration::from_secs(12)));
+        // The same seed adds or takes away the same time.
+        let next = length + Duration::from_secs(7);
+        assert_eq!(w.start_spin(T0 + length, 1), Some(next));
     }
 
     #[test]

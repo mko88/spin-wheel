@@ -32,7 +32,9 @@ the app shows an error message and closes.
   the four each time) or **None**. **Amount** sets how much of it you see, from
   1 to 10. Fireworks last 6 seconds, the others 4.
 - **Spin** (in Settings): how the wheel turns, from the next spin on.
-  - **Duration**: the whole spin, 2 to 20 seconds.
+  - **Duration**: the whole spin, 2 to 20 seconds. Each spin is up to a second
+    longer or shorter. With more than 11 items, a spin of 2 seconds is shortened
+    by less, or it could not reach every item.
   - **Speed**: the top speed. It is lower with more items, because on a screen
     with 60 frames per second a fast wheel seems to turn backwards. With more
     than 24 items that can still happen at high speeds.

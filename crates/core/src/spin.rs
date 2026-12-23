@@ -7,7 +7,8 @@ use crate::item::Item;
 use crate::level::level;
 
 level! {
-    /// Length of a spin in seconds.
+    /// Usual length of a spin in seconds. Each spin is up to a second longer or
+    /// shorter.
     SpinSeconds, 2..=20, 5
 }
 
@@ -33,10 +34,10 @@ pub struct SpinLook {
 const SLOWEST: f64 = 1.0;
 const FASTEST: f64 = 4.6;
 /// Most the lowest speed may be, as a share of the highest. The second one is
-/// for short spins, which need [`LEAST_TURNS`].
+/// for short spins, which need [`LEAST_TURNS`] and [`EVERY_PLACE`].
 const SLOWEST_SHARE: (f64, f64) = (0.3, 0.7);
-/// Turns at top speed for the whole spin. With fewer, some places cannot be
-/// reached.
+/// Turns at top speed for a usual spin. With fewer, little is left of the
+/// chosen slowdown.
 const LEAST_TURNS: f64 = 2.5;
 /// With many items the top speed goes no lower than this.
 const LEAST_TOP: f64 = 1.2;
@@ -45,9 +46,15 @@ const FRAMES: f64 = 60.0;
 /// Most of a slice that may pass in one frame. From half a slice on, the wheel
 /// seems to turn backwards.
 const SLICE_PER_FRAME: f64 = 0.45;
-/// Share of the spin spent speeding up, and its limit in seconds.
+/// Most seconds that a spin is longer or shorter than the setting.
+const VARIATION: f64 = 1.0;
+/// Turns at top speed for a whole spin with which it can end in every place.
+const EVERY_PLACE: f64 = 1.68;
+/// Share of the usual length spent speeding up, and its limit in seconds.
 const SPEED_UP: f64 = 0.15;
 const LONGEST_SPEED_UP: f64 = 1.0;
+/// Most of an actual spin spent speeding up.
+const MOST_SPEED_UP: f64 = 0.18;
 /// Shares of the spin at the lowest and highest slowdown.
 const SLOW_DOWN: (f64, f64) = (0.2, 0.85);
 /// Average speed while slowing down, as a share of the top speed. It is lower
@@ -65,20 +72,34 @@ fn part(level: u8) -> f64 {
 }
 
 impl SpinLook {
-    /// Seconds spent speeding up and slowing down. What is left goes at top
-    /// speed.
-    fn ramps(self) -> (f64, f64) {
-        let total = f64::from(self.seconds.level());
+    fn usual(self) -> f64 {
+        f64::from(self.seconds.level())
+    }
+
+    /// Seconds spent speeding up and slowing down in a spin of `total`
+    /// seconds. What is left goes at top speed.
+    fn ramps(self, total: f64) -> (f64, f64) {
         let (least, most) = SLOW_DOWN;
         let slow = least + (most - least) * part(self.slowdown.level());
-        ((SPEED_UP * total).min(LONGEST_SPEED_UP), slow * total)
+        let speed_up = (SPEED_UP * self.usual()).min(LONGEST_SPEED_UP);
+        (speed_up.min(MOST_SPEED_UP * total), slow * total)
+    }
+
+    /// Shortest and longest spin in seconds. The same whoever wins: a spin
+    /// that cannot end in every place would have to depend on the winner.
+    fn lengths(self, slices: usize) -> (f64, f64) {
+        let shortest = EVERY_PLACE / self.top_speed(slices);
+        (
+            (self.usual() - VARIATION).max(shortest),
+            self.usual() + VARIATION,
+        )
     }
 
     /// Top speed in turns per second with this many slices.
     fn top_speed(self, slices: usize) -> f64 {
         let clear = FRAMES * SLICE_PER_FRAME / slices.max(1) as f64;
         let fastest = clear.clamp(LEAST_TOP, FASTEST);
-        let short = LEAST_TURNS / f64::from(self.seconds.level());
+        let short = (LEAST_TURNS / self.usual()).max(EVERY_PLACE / (self.usual() - VARIATION));
         let slowest = SLOWEST
             .min(SLOWEST_SHARE.0 * fastest)
             .max(short.min(SLOWEST_SHARE.1 * fastest));
@@ -111,7 +132,9 @@ impl Slowing {
         } else {
             Self { length, average }
         };
-        (slowing.length >= least && slowing.average >= LONGEST_TAIL).then_some(slowing)
+        // Rounding aside.
+        let long_enough = slowing.length >= least * (1.0 - 1e-9);
+        (long_enough && slowing.average >= LONGEST_TAIL).then_some(slowing)
     }
 
     /// How far it is from an even slowdown of `wanted` seconds.
@@ -189,8 +212,8 @@ fn pick_weighted(items: &[Item], rng: &mut Rng) -> Option<usize> {
 }
 
 /// Picks the winner, then the rotation that puts the pointer on its centre.
-/// The part turn that this takes goes into the slowdown, not the speed. `None`
-/// when no item can win.
+/// The part turn that this takes goes into the slowdown, not the speed. The
+/// length varies independently of the winner. `None` when no item can win.
 pub(crate) fn plan_spin(
     items: &[Item],
     rotation: f64,
@@ -202,10 +225,12 @@ pub(crate) fn plan_spin(
     let slices = slices(items);
     let slice = slices.iter().find(|s| s.item == winner)?;
     let start = normalize(rotation);
-    let duration = Duration::from_secs(look.seconds.level().into());
-    let total = duration.as_secs_f64();
     let speed = look.top_speed(slices.len());
-    let (speed_up, wanted) = look.ramps();
+    let (shortest, longest) = look.lengths(slices.len());
+    let millis = |seconds: f64| (seconds * 1000.0).ceil() as u64;
+    let duration = Duration::from_millis(rng.u64(millis(shortest)..=millis(longest)));
+    let total = duration.as_secs_f64();
+    let (speed_up, wanted) = look.ramps(total);
     let part = normalize(-slice.mid() - start) / 360.0;
     let (least, most) = (SLOW_DOWN.0 * total, total - speed_up);
     let (turns, slowing) = (0..=(speed * total) as u32)
@@ -331,7 +356,8 @@ mod tests {
             let plan = plan_spin(&items, i as f64 * 7.3, look, i as u64).unwrap();
             assert_eq!(slice_at(&slices(&items), plan.end), Some(plan.winner));
             assert!(off_centre(&items, &plan) < 1e-9);
-            assert_eq!(plan.duration.as_secs(), u64::from(look.seconds.level()));
+            let usual = f64::from(look.seconds.level());
+            assert!((plan.duration.as_secs_f64() - usual).abs() <= 1.0);
             assert_eq!(plan.angle_at(Duration::ZERO), plan.start);
             assert_eq!(plan.angle_at(plan.duration), plan.end);
             assert_eq!(plan.angle_at(plan.duration * 2), plan.end);
@@ -411,10 +437,12 @@ mod tests {
     fn the_slowdown_is_as_chosen() {
         let (mut near, mut all) = (0, 0);
         for (i, look) in looks().enumerate() {
-            let (_, wanted) = look.ramps();
             for count in COUNTS {
                 let items = weighted(&vec![1.0; count]);
                 let plan = plan_spin(&items, 0.0, look, i as u64).unwrap();
+                let (speed_up, wanted) = look.ramps(plan.duration.as_secs_f64());
+                let usual = SPEED_UP * f64::from(look.seconds.level());
+                assert!(speed_up == usual.min(1.0) || look.seconds.level() <= 5);
                 let share = plan.slowing.length / wanted;
                 // The extremes are short spins at the lowest speeds.
                 assert!((0.3..4.3).contains(&share), "{share} {count} {look:?}");
@@ -436,24 +464,28 @@ mod tests {
         for count in COUNTS {
             let items = weighted(&vec![1.0; count]);
             for (seconds, speed) in [(2, 1), (2, 10), (3, 5), (5, 1), (5, 7), (20, 10)] {
-                for seed in 0..10 {
-                    let lengths: Vec<f64> = (1..=10)
+                for seed in 0..30 {
+                    let plans: Vec<SpinPlan> = (1..=10)
                         .map(|slowdown| SpinLook {
                             seconds: SpinSeconds::new(seconds).unwrap(),
                             speed: SpinSpeed::new(speed).unwrap(),
                             slowdown: Slowdown::new(slowdown).unwrap(),
                         })
-                        .map(|look| plan_spin(&items, 0.0, look, seed).unwrap().slowing.length)
+                        .map(|look| plan_spin(&items, 0.0, look, seed).unwrap())
                         .collect();
+                    let lengths: Vec<f64> = plans.iter().map(|p| p.slowing.length).collect();
+                    let whole = plans[0].duration;
+                    assert!(plans.iter().all(|p| p.duration == whole));
+                    let long = whole >= Duration::from_secs(5);
                     assert!(
                         lengths.is_sorted_by(|a, b| *b > a - 1e-9),
                         "{count} {seconds} {speed} {lengths:?}"
                     );
                     // Little is left to choose in short, slow spins.
-                    if seconds >= 5 {
-                        assert!(lengths[9] > lengths[0] * 1.4, "{count} {speed} {lengths:?}");
+                    if long {
+                        assert!(lengths[9] > lengths[0] * 1.3, "{count} {speed} {lengths:?}");
                     }
-                    if seconds >= 5 && speed >= 7 {
+                    if long && speed >= 7 {
                         assert!(lengths[9] > lengths[0] * 2.0, "{count} {speed} {lengths:?}");
                     }
                 }
@@ -480,7 +512,7 @@ mod tests {
                 slowdown: Slowdown::new(n).unwrap(),
                 ..SpinLook::default()
             })
-            .map(|look| look.ramps().1)
+            .map(|look| look.ramps(5.0).1)
             .collect();
         assert!(slow.windows(2).all(|s| s[1] > s[0] + 0.3), "{slow:?}");
     }
@@ -490,11 +522,107 @@ mod tests {
         for seed in 0..200 {
             let items = weighted(&[1.0; 8]);
             let plan = plan_spin(&items, 0.0, SpinLook::default(), seed).unwrap();
-            assert!(
-                (6.0..=8.0).contains(&(plan.end / 360.0)),
-                "{}",
-                plan.end / 360.0
-            );
+            // For a spin of 5 seconds.
+            let turns = plan.end / 360.0 * 5.0 / plan.duration.as_secs_f64();
+            assert!((6.0..=8.0).contains(&turns), "{turns}");
+        }
+    }
+
+    /// Lengths of many spins, in seconds, with the winner of each.
+    fn lengths(items: &[Item], look: SpinLook, n: u64) -> Vec<(f64, usize)> {
+        (0..n)
+            .map(|seed| plan_spin(items, 0.0, look, seed).unwrap())
+            .map(|plan| (plan.duration.as_secs_f64(), plan.winner))
+            .collect()
+    }
+
+    fn assert_even(lengths: &[(f64, usize)], from: f64, to: f64) {
+        let mut parts = [0usize; 10];
+        for (length, _) in lengths {
+            assert!((from..=to).contains(length), "{length} {from} {to}");
+            parts[(((length - from) / (to - from) * 10.0) as usize).min(9)] += 1;
+        }
+        let even = lengths.len() / 10;
+        let off = |n: &usize| n.abs_diff(even) * 5 > even;
+        assert!(!parts.iter().any(off), "{parts:?}");
+    }
+
+    #[test]
+    fn the_length_varies_evenly_by_up_to_a_second() {
+        for (seconds, count) in [(2, 1), (2, 8), (2, 11), (3, 8), (5, 8), (5, 100), (20, 24)] {
+            for speed in [1, 7, 10] {
+                let look = SpinLook {
+                    seconds: SpinSeconds::new(seconds).unwrap(),
+                    speed: SpinSpeed::new(speed).unwrap(),
+                    ..SpinLook::default()
+                };
+                let items = weighted(&vec![1.0; count]);
+                let usual = f64::from(seconds);
+                assert_even(&lengths(&items, look, 5000), usual - 1.0, usual + 1.0);
+            }
+        }
+    }
+
+    #[test]
+    fn short_spins_with_many_items_are_shortened_less() {
+        for (i, look) in looks().enumerate() {
+            for count in COUNTS {
+                let (shortest, longest) = look.lengths(count);
+                let usual = f64::from(look.seconds.level());
+                assert_eq!(longest, usual + 1.0);
+                let full = look.seconds.level() >= 4 || count <= 11;
+                assert!(
+                    shortest == usual - 1.0 || !full,
+                    "{shortest} {count} {look:?}"
+                );
+                assert!(shortest <= usual * 1.001, "{shortest} {count} {look:?}");
+                // It can end in every place, however short it is.
+                let speed = look.top_speed(count);
+                let (speed_up, wanted) = look.ramps(shortest);
+                let part = (i % 40) as f64 / 40.0;
+                let reached = (0..=(speed * shortest) as u32).any(|whole| {
+                    let lost = shortest - speed_up / 2.0 - (f64::from(whole) + part) / speed;
+                    let least = SLOW_DOWN.0 * shortest;
+                    Slowing::new(lost, wanted, least, shortest - speed_up).is_some()
+                });
+                assert!(reached, "{part} {count} {look:?}");
+            }
+        }
+        let look = SpinLook {
+            seconds: SpinSeconds::MIN,
+            ..SpinLook::default()
+        };
+        let items = weighted(&[1.0; 30]);
+        assert_even(&lengths(&items, look, 5000), look.lengths(30).0, 3.0);
+    }
+
+    #[test]
+    fn the_length_does_not_tell_the_winner() {
+        for seconds in [2, 5] {
+            for count in [3, 30] {
+                let look = SpinLook {
+                    seconds: SpinSeconds::new(seconds).unwrap(),
+                    ..SpinLook::default()
+                };
+                let items = weighted(&vec![1.0; count]);
+                let all = lengths(&items, look, 60_000);
+                let mean = |of: &[f64]| of.iter().sum::<f64>() / of.len() as f64;
+                let usual = mean(&all.iter().map(|(l, _)| *l).collect::<Vec<_>>());
+                for winner in 0..count {
+                    let own: Vec<f64> = all
+                        .iter()
+                        .filter(|(_, w)| *w == winner)
+                        .map(|(l, _)| *l)
+                        .collect();
+                    // Within four standard errors or so.
+                    let error = 2.4 / (own.len() as f64).sqrt();
+                    let off = mean(&own) - usual;
+                    assert!(off.abs() < error, "{winner} {off} {error}");
+                    // Early and late winners are as frequent among short spins.
+                    let short = own.iter().filter(|l| **l < usual).count() as f64;
+                    assert!((short / own.len() as f64 - 0.5).abs() < 0.06, "{winner}");
+                }
+            }
         }
     }
 

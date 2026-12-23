@@ -2766,7 +2766,8 @@ mod tests {
         window.invoke_spin_look_changed(9, 0, 1);
         press(&window, " ");
         let wait = app.wheel.borrow().next_update(app.now()).unwrap();
-        assert!((18.0..=19.0).contains(&wait.as_secs_f64()), "{wait:?}");
+        // 19 seconds, up to one more or less.
+        assert!((17.5..=20.0).contains(&wait.as_secs_f64()), "{wait:?}");
         app.close().unwrap();
         let (window, _app) = open_with(dir.path());
         assert_eq!(shown(&window), (19.0, 1.0, 2.0));
