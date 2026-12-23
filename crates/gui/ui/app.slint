@@ -847,6 +847,7 @@ export component AppWindow inherits Window {
     function start-spin() {
         if root.can-spin {
             root.focus-main();
+            wheel.press-button();
             root.spin();
         }
     }

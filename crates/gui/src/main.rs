@@ -971,10 +971,11 @@ mod tests {
     use std::path::Path;
 
     use i_slint_core::accessibility::{AccessibilityAction, AccessibleStringProperty};
+    use i_slint_core::animations::CURRENT_ANIMATION_DRIVER;
     use i_slint_core::item_tree::{ItemRc, ItemTreeVTable, ParentItemTraversalMode};
     use i_slint_core::items::{
-        AccessibleRole, Clip, ComplexText, ImageItem, ItemVTable, Path as PathItem, SimpleText,
-        TextInput,
+        AccessibleRole, BoxShadow, Clip, ComplexText, ImageItem, ItemVTable, Opacity,
+        Path as PathItem, SimpleText, TextInput,
     };
     use i_slint_core::window::PopupWindowLocation;
     use slint::platform::{Key, WindowEvent};
@@ -1139,10 +1140,10 @@ mod tests {
         assert!(item.is_visible());
     }
 
-    /// Paths of the effect: not slices or the pointer.
+    /// Paths of the effect: not slices, the pointer or the arrows of the button.
     fn effect_paths(window: &AppWindow) -> Vec<(ItemRc, VRcMapped<ItemTreeVTable, PathItem>)> {
         let mut paths = all::<PathItem>(window);
-        paths.retain(|(_, p)| ![200.0, 38.0].contains(&p.as_pin_ref().viewbox_width()));
+        paths.retain(|(_, p)| ![200.0, 100.0, 38.0].contains(&p.as_pin_ref().viewbox_width()));
         paths
     }
 
@@ -2463,8 +2464,7 @@ mod tests {
         press(&window, Key::F11);
         let on_wheel = slice_labels(&window).len();
         assert_eq!(on_wheel, 7);
-        // And the hub.
-        assert_eq!(visible_texts(&window).len(), on_wheel + 1);
+        assert_eq!(visible_texts(&window).len(), on_wheel);
         let count = || app.wheel.borrow().items().len();
         for (key, left) in [("z", 8), ("y", 7), ("Z", 8), ("Y", 7)] {
             press(&window, key);
@@ -2531,6 +2531,353 @@ mod tests {
         press(&window, Key::Escape);
         assert!(inner.active_popups().is_empty());
         assert_space_spins(&window, &app);
+    }
+
+    /// What is drawn of the spin button, in window coordinates.
+    #[derive(Debug, PartialEq)]
+    struct SpinButtonLook {
+        /// Turn of the arrows, in degrees.
+        arrows: f32,
+        arrow_alpha: f32,
+        /// Centre and width of the face.
+        face: (f32, f32, f32),
+        /// Offset and blur.
+        shadow: (f32, f32, f32),
+        /// Centre and opacity.
+        highlight: Option<(f32, f32, f32)>,
+    }
+
+    /// Middle of the wheel.
+    fn middle_of(window: &AppWindow) -> (f32, f32) {
+        (
+            // After the padding.
+            20.0 + window.get_wheel_width() / 2.0,
+            window.get_wheel_y() + window.get_wheel_height() / 2.0,
+        )
+    }
+
+    fn spin_button(window: &AppWindow) -> SpinButtonLook {
+        let hub = window.get_wheel_hub();
+        let mut shadows = all::<BoxShadow>(window);
+        shadows.retain(|(item, _)| (item.geometry().size.width - hub).abs() < 0.5);
+        assert_eq!(shadows.len(), 1);
+        let shadow = shadows[0].1.as_pin_ref();
+        let (x, y) = middle_of(window);
+        let place = bounds(&shadows[0].0);
+        let off = (
+            (place.left + place.right) / 2.0 - x,
+            (place.top + place.bottom) / 2.0 - y,
+        );
+        assert!(off.0.abs() < 0.5 && off.1.abs() < 0.5, "{off:?}");
+
+        let mut arrows = all::<PathItem>(window);
+        arrows.retain(|(_, p)| p.as_pin_ref().viewbox_width() == 100.0);
+        // The raised edge, if any, and the arrows.
+        let turned = arrows.iter().map(|(arrow, _)| {
+            let place = arrow.geometry();
+            let to_window = |x: f32, y: f32| arrow.map_to_window([x, y].into());
+            let middle = to_window(place.center().x, place.center().y);
+            let right = to_window(place.max_x(), place.center().y);
+            let turn = (right.y - middle.y).atan2(right.x - middle.x).to_degrees();
+            (turn, middle, place.width())
+        });
+        let turned: Vec<_> = turned.collect();
+        let (turn, middle, face) = turned[turned.len() - 1];
+        for (other, _, width) in &turned {
+            assert!((other - turn).abs() < 0.01 && *width == face, "{turned:?}");
+        }
+
+        let mut opacity = all::<Opacity>(window);
+        opacity.retain(|(item, _)| {
+            let at = bounds(item);
+            at.left >= x - hub / 2.0
+                && at.right <= x + hub / 2.0
+                && at.top >= y - hub / 2.0
+                && at.bottom <= y + hub / 2.0
+        });
+        let of = |wanted: f32| {
+            let found = opacity
+                .iter()
+                .find(|(item, _)| (item.geometry().size.width - wanted).abs() < 0.5);
+            found.map(|(item, o)| (bounds(item), o.as_pin_ref().opacity()))
+        };
+        SpinButtonLook {
+            arrows: turn,
+            arrow_alpha: of(face).map_or(1.0, |o| o.1),
+            face: (middle.x - x, middle.y - y, face),
+            shadow: (shadow.offset_x().0, shadow.offset_y().0, shadow.blur().0),
+            highlight: of(face / 2.0).map(|(at, opacity)| {
+                (
+                    (at.left + at.right) / 2.0 - x,
+                    (at.top + at.bottom) / 2.0 - y,
+                    opacity,
+                )
+            }),
+        }
+    }
+
+    fn wait(ms: u64) {
+        i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(ms));
+    }
+
+    fn mouse(window: &AppWindow, kind: &str, (x, y): (f32, f32)) {
+        let position = slint::LogicalPosition::new(x, y);
+        let button = slint::platform::PointerEventButton::Left;
+        window.window().dispatch_event(match kind {
+            "move" => WindowEvent::PointerMoved { position },
+            "down" => WindowEvent::PointerPressed { position, button },
+            _ => WindowEvent::PointerReleased { position, button },
+        });
+    }
+
+    fn assert_down(look: &SpinButtonLook, up: &SpinButtonLook) {
+        assert!(look.face.1 > up.face.1 + 2.0, "{look:?} {up:?}");
+        assert!(look.face.2 < up.face.2 - 2.0, "{look:?} {up:?}");
+        assert!(look.shadow.1 < up.shadow.1 * 0.5 && look.shadow.2 < up.shadow.2 * 0.5);
+        assert!(look.highlight.unwrap().2 < up.highlight.unwrap().2 * 0.7);
+    }
+
+    /// Everything but the arrows' turn.
+    fn assert_same_light(look: &SpinButtonLook, other: &SpinButtonLook) {
+        let numbers = |l: &SpinButtonLook| {
+            let shine = l.highlight.unwrap();
+            [
+                l.face.0,
+                l.face.1,
+                l.face.2,
+                l.shadow.0,
+                l.shadow.1,
+                l.shadow.2,
+                l.arrow_alpha,
+            ]
+            .into_iter()
+            .chain([shine.0, shine.1, shine.2])
+            .collect::<Vec<_>>()
+        };
+        for (a, b) in numbers(look).iter().zip(numbers(other)) {
+            assert!((a - b).abs() < 0.01, "{look:?} {other:?}");
+        }
+    }
+
+    /// Its arrows are turned as far as the wheel.
+    fn spin_button_with_wheel(window: &AppWindow) -> SpinButtonLook {
+        let look = spin_button(window);
+        let apart = (look.arrows - window.get_wheel_rotation()).rem_euclid(360.0);
+        assert!(!(0.05..=359.95).contains(&apart), "{look:?} {apart}");
+        look
+    }
+
+    fn spinning(app: &App) -> bool {
+        app.wheel.borrow().state() == SpinState::Spinning
+    }
+
+    #[test]
+    fn the_mouse_presses_the_spin_button() {
+        for size in [(680.0, 520.0), (2560.0, 1440.0)] {
+            let (window, app) = open();
+            resize(&window, size);
+            let resting = spin_button(&window);
+            let (x, y) = middle_of(&window);
+            mouse(&window, "move", (x, y));
+            settle();
+            wait(200);
+            let up = spin_button(&window);
+            assert!(up.shadow.2 > resting.shadow.2 && up.face.1 < resting.face.1);
+            assert!(up.highlight.unwrap().2 > resting.highlight.unwrap().2);
+            mouse(&window, "down", (x, y));
+            settle();
+            wait(45);
+            assert_down(&spin_button(&window), &up);
+            wait(2000);
+            assert_down(&spin_button(&window), &up);
+            assert!(!spinning(&app));
+            mouse(&window, "up", (x, y));
+            assert!(spinning(&app));
+            settle();
+            wait(150);
+            assert_same_light(&spin_button(&window), &resting);
+        }
+    }
+
+    #[test]
+    fn a_quick_click_still_shows_the_press() {
+        let (window, app) = open();
+        let resting = spin_button(&window);
+        let (x, y) = middle_of(&window);
+        click(&window, x, y);
+        assert!(spinning(&app));
+        wait(50);
+        assert_down(&spin_button(&window), &resting);
+        wait(60);
+        settle();
+        wait(150);
+        assert_same_light(&spin_button(&window), &resting);
+    }
+
+    #[test]
+    fn every_way_to_spin_presses_the_button() {
+        for way in ["space", "fullscreen", "wheel", "screen reader"] {
+            let (window, app) = open();
+            if way == "fullscreen" {
+                press(&window, Key::F11);
+            }
+            let resting = spin_button(&window);
+            let (x, y) = middle_of(&window);
+            match way {
+                "wheel" => {
+                    let at = (x + window.get_wheel_disc() * 0.3, y);
+                    mouse(&window, "move", at);
+                    settle();
+                    wait(200);
+                    let hovered = spin_button(&window);
+                    mouse(&window, "down", at);
+                    settle();
+                    wait(50);
+                    assert_same_light(&spin_button(&window), &hovered);
+                    mouse(&window, "up", at);
+                }
+                "screen reader" => {
+                    let wheel = button(&window, "Spin the wheel");
+                    wheel.accessible_action(&AccessibilityAction::Default);
+                }
+                _ => window
+                    .window()
+                    .dispatch_event(WindowEvent::KeyPressed { text: " ".into() }),
+            }
+            assert!(spinning(&app), "{way}");
+            settle();
+            wait(50);
+            assert_down(&spin_button(&window), &resting);
+            wait(60);
+            settle();
+            wait(150);
+            let after = spin_button(&window);
+            assert!(
+                (after.face.1 - resting.face.1).abs() < 0.5,
+                "{way} {after:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn letting_go_beside_the_spin_button() {
+        for (outside_the_wheel, spins) in [(false, true), (true, false)] {
+            let (window, app) = open();
+            let resting = spin_button(&window);
+            let (x, y) = middle_of(&window);
+            let to = window.get_wheel_disc() / 2.0 * if outside_the_wheel { 1.05 } else { 0.7 };
+            mouse(&window, "down", (x, y));
+            settle();
+            mouse(&window, "move", (x, y + to));
+            settle();
+            wait(300);
+            assert_down(&spin_button(&window), &resting);
+            mouse(&window, "up", (x, y + to));
+            assert_eq!(spinning(&app), spins);
+            settle();
+            wait(150);
+            wait(150);
+            assert!((spin_button(&window).face.1 - resting.face.1).abs() < 1.0);
+        }
+    }
+
+    #[test]
+    fn only_the_arrows_turn_with_the_wheel() {
+        let (window, _app) = open();
+        let resting = spin_button_with_wheel(&window);
+        window.invoke_spin();
+        let mut seen = Vec::new();
+        for _ in 0..12 {
+            std::thread::sleep(Duration::from_millis(60));
+            settle();
+            let look = spin_button_with_wheel(&window);
+            assert_same_light(&look, &resting);
+            seen.push(look.arrows);
+        }
+        seen.dedup_by(|a, b| (*a - *b).abs() < 1.0);
+        assert!(seen.len() > 8, "{seen:?}");
+        // At rest
+        let (window, app) = open();
+        win(&app, AfterWin::Keep);
+        let look = spin_button_with_wheel(&window);
+        let angle = app.wheel.borrow().angle(app.now()) as f32;
+        assert!(((look.arrows - angle + 180.0).rem_euclid(360.0) - 180.0).abs() < 0.05);
+        // And while slices move.
+        window.invoke_remove_item(0);
+        for _ in 0..4 {
+            std::thread::sleep(Duration::from_millis(60));
+            settle();
+            spin_button_with_wheel(&window);
+        }
+        window.invoke_undo();
+        settle();
+        spin_button_with_wheel(&window);
+    }
+
+    #[test]
+    fn the_spin_button_is_flat_without_items() {
+        let (window, app) = open();
+        let live = spin_button(&window);
+        assert_eq!(live.arrow_alpha, 1.0);
+        while !app.wheel.borrow().items().is_empty() {
+            window.invoke_remove_item(0);
+        }
+        std::thread::sleep(Duration::from_millis(420));
+        app.refresh();
+        settle();
+        let flat = spin_button(&window);
+        assert!(flat.highlight.is_none() && flat.arrow_alpha < 0.5);
+        assert!(flat.shadow.2 < live.shadow.2 * 0.5 && flat.face.1 == 0.0);
+        let (x, y) = middle_of(&window);
+        mouse(&window, "move", (x, y));
+        mouse(&window, "down", (x, y));
+        settle();
+        wait(200);
+        assert_eq!(spin_button(&window), flat);
+        mouse(&window, "up", (x, y));
+        press(&window, " ");
+        wait(50);
+        assert_eq!(spin_button(&window), flat);
+        assert!(!spinning(&app));
+        // Not flat during a spin.
+        window.invoke_add_item("one".into());
+        window.invoke_spin();
+        settle();
+        assert!(spinning(&app) && !window.get_can_spin());
+        assert_same_light(&spin_button(&window), &live);
+    }
+
+    #[test]
+    fn the_spin_button_rests_after_a_press() {
+        let animating = |window: &AppWindow| {
+            wait(1);
+            spin_button(window);
+            CURRENT_ANIMATION_DRIVER.with(|d| d.has_active_animations())
+        };
+        let (window, app) = open();
+        window.invoke_win_look_changed(0, 1, 0, 4);
+        assert!(!animating(&window));
+        let (x, y) = middle_of(&window);
+        let outside = (x, y + window.get_wheel_disc() * 0.55);
+        mouse(&window, "down", (x, y));
+        assert!(animating(&window));
+        wait(200);
+        assert!(!animating(&window));
+        mouse(&window, "up", outside);
+        assert!(animating(&window));
+        wait(150);
+        wait(150);
+        assert!(!animating(&window));
+        press(&window, " ");
+        assert!(animating(&window) && spinning(&app));
+        assert!(app.act(|wheel, now| {
+            wheel.set_after_win(AfterWin::Keep, now);
+            wheel.update(now + Duration::from_secs(60))
+        }));
+        assert!(!spinning(&app));
+        wait(150);
+        wait(150);
+        assert!(!animating(&window));
     }
 
     #[test]

@@ -61,6 +61,8 @@ The UI must be replaceable without rewriting logic.
   slices move. No text is elided.
 - `crates/gui` maps input to core calls and core state to drawing. Path
   building and fonts live there; slice angles come from core.
+- `ui/spin-button.slint` draws the button in the middle. Its press is UI only and
+  never delays the spin. Only the arrows turn; light and shadow stay.
 - Native dialogs live in `crates/gui/src/dialogs.rs`, on their own thread with
   the app window as owner; on the UI thread winit would hold back redraws. The
   result goes to the item by id, which may be gone by then.
@@ -120,8 +122,8 @@ falls back to running git itself). Never hand-write a version string.
 - LF line endings everywhere (`.gitattributes`).
 - File writes the app performs are atomic: temp file in the same directory,
   then rename.
-- Standard Slint widgets for everything except the wheel, big result and
-  effects.
+- Standard Slint widgets for everything except the wheel with its button, big
+  result and effects.
 - Latest stable Rust, crates and base images — check crates.io / Docker Hub,
   not memory.
 

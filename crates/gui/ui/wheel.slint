@@ -1,4 +1,5 @@
 import { Palette } from "std-widgets.slint";
+import { SpinButton } from "spin-button.slint";
 
 export struct ItemView {
     name: string,
@@ -74,11 +75,19 @@ export component Wheel {
     pure callback frame-slice(int, duration) -> SliceView;
     callback spin();
 
+    // Plays the press of a spin that was not started on the button.
+    public function press-button() {
+        if !root.clicking-button {
+            knob.tap();
+        }
+    }
+
     out property <length> disc-size: max(0px, min(self.width, self.height) - 48px);
     private property <length> radius: root.disc-size / 2;
     out property <length> hub-size: max(56px, root.disc-size * 0.18);
     private property <color> frame: Palette.color-scheme == ColorScheme.dark ? #e6e8ee : #2b2f3a;
-    private property <color> frame-ink: Palette.color-scheme == ColorScheme.dark ? #1c1e25 : #ffffff;
+    // The mouse already pressed the button.
+    private property <bool> clicking-button;
 
     min-width: 300px;
     min-height: 300px;
@@ -161,23 +170,16 @@ export component Wheel {
         stroke-line-join: round;
     }
 
-    // Hub
-    Rectangle {
+    knob := SpinButton {
         x: (root.width - self.width) / 2;
         y: (root.height - self.height) / 2;
         width: root.hub-size;
         height: self.width;
-        border-radius: self.width / 2;
-        background: root.frame;
-        border-width: 3px;
-        border-color: root.frame-ink;
-        Text {
-            text: "SPIN";
-            color: root.frame-ink;
-            opacity: root.can-spin ? 1 : 0.45;
-            font-size: root.hub-size * 0.24;
-            font-weight: 700;
-        }
+        rotation: root.rotation;
+        can-spin: root.can-spin;
+        spinning: root.spinning;
+        hovered: touch.has-hover;
+        held: touch.pressed && touch.on-button && root.can-spin;
     }
 
     if root.empty: Text {
@@ -189,17 +191,26 @@ export component Wheel {
     }
 
     touch := TouchArea {
-        private property <float> dx: (self.pressed-x - self.width / 2) / 1px;
-        private property <float> dy: (self.pressed-y - self.height / 2) / 1px;
+        private property <length> dx: self.pressed-x - self.width / 2;
+        private property <length> dy: self.pressed-y - self.height / 2;
+        private property <length> from-centre: sqrt((self.dx / 1px).pow(2) + (self.dy / 1px).pow(2)) * 1px;
+        property <bool> on-button: self.from-centre <= root.hub-size / 2;
         x: (root.width - self.width) / 2;
         y: (root.height - self.height) / 2;
         width: root.disc-size;
         height: root.disc-size;
         enabled: root.can-spin;
         mouse-cursor: root.can-spin ? pointer : default;
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down && event.button == PointerEventButton.left && root.can-spin && self.on-button {
+                knob.tap();
+            }
+        }
         clicked => {
-            if self.dx * self.dx + self.dy * self.dy <= (root.radius / 1px) * (root.radius / 1px) {
+            if self.from-centre <= root.radius {
+                root.clicking-button = self.on-button;
                 root.spin();
+                root.clicking-button = false;
             }
         }
     }

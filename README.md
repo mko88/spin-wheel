@@ -9,8 +9,10 @@ the app shows an error message and closes.
 
 ## Using it
 
-- **Spin**: click the wheel or press Space. The slice at the pointer on the
-  right wins. Its name pops up over the wheel.
+- **Spin**: press the button with the arrows, click anywhere on the wheel or
+  press Space. The slice at the pointer on the right wins. Its name pops up over
+  the wheel. If you press the button and change your mind, let go outside the
+  wheel.
 - **Close the winner**: click it, click the wheel or press Esc. This also
   ends the effect. If you were asked to keep or remove the item, closing keeps
   it. You do not have to close it: Space spins again at once.

@@ -1,0 +1,144 @@
+import { Palette } from "std-widgets.slint";
+
+// Three arrows in a circle, clockwise.
+component Arrows inherits Path {
+    viewbox-x: -50;
+    viewbox-y: -50;
+    viewbox-width: 100;
+    viewbox-height: 100;
+    commands: "M 21.21 -21.21 A 31.51 31.51 0 0 1 31.04 11.92 L 36.65 13.34 Q 24.65 21.81 16.16 22.25 Q 17.21 13.69 17.47 4.35 L 22.17 8.51 A 25.23 25.23 0 0 0 19.09 -19.09 A 1.50 1.50 0 0 1 21.21 -21.21 Z M 7.76 28.98 A 31.51 31.51 0 0 1 -25.84 20.92 L -29.88 25.07 Q -31.21 10.44 -27.35 2.87 Q -20.46 8.06 -12.50 12.95 L -18.46 14.95 A 25.23 25.23 0 0 0 6.99 26.08 A 1.50 1.50 0 0 1 7.76 28.98 Z M -28.98 -7.76 A 31.51 31.51 0 0 1 -5.20 -32.84 L -6.77 -38.41 Q 6.56 -32.25 11.19 -25.12 Q 3.25 -21.75 -4.96 -17.30 L -3.72 -23.46 A 25.23 25.23 0 0 0 -26.08 -6.99 A 1.50 1.50 0 0 1 -28.98 -7.76 Z";
+}
+
+component Disc inherits Rectangle {
+    height: self.width;
+    border-radius: self.width / 2;
+}
+
+// Only the arrows turn: light and shadow stay where the lamp puts them.
+export component SpinButton {
+    in property <angle> rotation;
+    in property <bool> can-spin;
+    in property <bool> spinning;
+    in property <bool> hovered;
+    // The mouse button is down on it.
+    in property <bool> held;
+
+    private property <bool> live: root.can-spin || root.spinning;
+    private property <bool> dark: Palette.color-scheme == ColorScheme.dark;
+    // Keeps a short press visible.
+    private property <bool> tapped;
+    // 0 is up, 1 is down.
+    private property <float> press: 0;
+    private property <bool> down: root.held || root.tapped;
+    private property <float> lift: root.hovered && root.can-spin && !root.down ? 1 : 0;
+    private property <float> shadow: root.live ? 1 - 0.65 * root.press + 0.2 * root.lift : 0.3;
+    private property <length> face-size: root.width * 0.8 * (1 - 0.045 * root.press);
+    private property <length> face-y: root.live ? root.width * (-0.022 + 0.05 * root.press - 0.008 * root.lift) : 0px;
+    private property <length> cut: root.width * 0.011;
+
+    public function tap() {
+        root.tapped = true;
+    }
+
+    animate lift {
+        duration: 120ms;
+        easing: ease-out;
+    }
+
+    states [
+        pressed when root.down: {
+            press: 1;
+            in {
+                animate press {
+                    duration: 40ms;
+                    easing: ease-out;
+                }
+            }
+            out {
+                animate press {
+                    duration: 140ms;
+                    easing: ease-out-back;
+                }
+            }
+        }
+    ]
+
+    Timer {
+        interval: 90ms;
+        running: root.tapped;
+        triggered => {
+            root.tapped = false;
+        }
+    }
+
+    // Rim
+    Disc {
+        width: root.width;
+        background: root.dark ? @linear-gradient(135deg, #5a6072 10%, #14161b 90%) : @linear-gradient(135deg, #ffffff 10%, #a3aabb 90%);
+        drop-shadow-color: #00000080;
+        drop-shadow-blur: min(root.width * 0.1, 12px) * root.shadow;
+        drop-shadow-offset-x: min(root.width * 0.02, 3px) * root.shadow;
+        drop-shadow-offset-y: min(root.width * 0.05, 6px) * root.shadow;
+    }
+
+    // The hole that the button sinks into.
+    Disc {
+        width: root.width * 0.85;
+        background: root.dark ? #0d0e12 : #14161c;
+    }
+
+    // Side of the button
+    if root.live: Disc {
+        width: root.width * 0.8;
+        y: (root.height - self.height) / 2 + root.width * 0.03;
+        background: root.dark ? #7d8494 : #0f1116;
+    }
+
+    // Face
+    if root.live: Disc {
+        width: root.face-size;
+        y: (root.height - self.height) / 2 + root.face-y;
+        background: root.dark ? @radial-gradient(circle at root.face-size * 0.36 root.face-size * 0.28, #ffffff 0%, #dfe2ea 45%, #a7adbc 90%) : @radial-gradient(circle at root.face-size * 0.36 root.face-size * 0.28, #6d7690 0%, #363c4b 45%, #1a1d26 90%);
+    }
+    if !root.live: Disc {
+        width: root.face-size;
+        background: root.dark ? #dfe2ea : #363c4b;
+    }
+
+    // Edge of the raised arrows
+    if root.live: Rectangle {
+        x: root.cut;
+        y: root.face-y + root.cut;
+        width: root.width;
+        height: root.height;
+        Arrows {
+            width: root.face-size;
+            height: root.face-size;
+            fill: root.dark ? #ffffffb0 : #0a0b0eb0;
+            transform-rotation: root.rotation;
+        }
+    }
+    Rectangle {
+        y: root.face-y;
+        width: root.width;
+        height: root.height;
+        Arrows {
+            width: root.face-size;
+            height: root.face-size;
+            fill: root.dark ? #2b2f3a : #ffffff;
+            opacity: root.live ? 1 : 0.4;
+            transform-rotation: root.rotation;
+        }
+    }
+
+    // Highlight
+    if root.live: Rectangle {
+        width: root.face-size * 0.5;
+        height: self.width;
+        x: (root.width - self.width) / 2 - root.face-size * 0.17;
+        y: (root.height - self.height) / 2 + root.face-y - root.face-size * 0.22;
+        border-radius: self.width / 2;
+        background: @radial-gradient(circle, #ffffffc0 0%, #ffffff00 70%);
+        opacity: 0.8 - 0.45 * root.press + 0.2 * root.lift;
+    }
+}
