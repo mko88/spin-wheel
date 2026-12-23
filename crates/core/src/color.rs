@@ -9,7 +9,8 @@ pub struct Color {
 const BLACK: Color = Color::rgb(0x000000);
 const WHITE: Color = Color::rgb(0xffffff);
 
-const PALETTE: [Color; 12] = [
+/// Colours given to new items, in this order.
+pub const PALETTE: [Color; 12] = [
     Color::rgb(0xe5484d),
     Color::rgb(0xffb224),
     Color::rgb(0x2f9e6e),

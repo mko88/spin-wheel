@@ -1,0 +1,219 @@
+use std::time::Duration;
+
+use fastrand::Rng;
+
+use crate::effect::{Amount, EFFECT_DURATION, Effect, EffectKind};
+use crate::item::Item;
+
+/// Length of the big result's scale-in.
+pub const POP_DURATION: Duration = Duration::from_millis(280);
+
+/// Effect to play after a win.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum WinEffect {
+    None,
+    #[default]
+    Confetti,
+    Fireworks,
+    Rays,
+    /// One of the others each time.
+    Random,
+}
+
+/// How a win is shown.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WinLook {
+    pub effect: WinEffect,
+    pub amount: Amount,
+    /// Show the winner large over the wheel.
+    pub big_result: bool,
+}
+
+impl Default for WinLook {
+    fn default() -> Self {
+        Self {
+            effect: WinEffect::default(),
+            amount: Amount::default(),
+            big_result: true,
+        }
+    }
+}
+
+/// The large result over the wheel.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BigResult<'a> {
+    pub item: &'a Item,
+    pub preview: bool,
+    /// Scale-in factor, 1 when done.
+    pub scale: f64,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct Celebration {
+    big_result: bool,
+    effect: Option<Effect>,
+    /// Shown instead of the winner. Closes by itself.
+    preview: Option<Item>,
+    started: Duration,
+}
+
+impl Celebration {
+    pub fn new(look: WinLook, preview: Option<Item>, now: Duration, seed: u64) -> Self {
+        let mut rng = Rng::with_seed(seed);
+        let kinds = [
+            EffectKind::Confetti,
+            EffectKind::Fireworks,
+            EffectKind::Rays,
+        ];
+        let kind = match look.effect {
+            WinEffect::None => None,
+            WinEffect::Confetti => Some(EffectKind::Confetti),
+            WinEffect::Fireworks => Some(EffectKind::Fireworks),
+            WinEffect::Rays => Some(EffectKind::Rays),
+            WinEffect::Random => rng.choice(kinds),
+        };
+        Self {
+            big_result: look.big_result,
+            effect: kind.map(|k| Effect::new(k, look.amount, rng.u64(..))),
+            preview,
+            started: now,
+        }
+    }
+
+    pub fn elapsed(&self, now: Duration) -> Duration {
+        now.saturating_sub(self.started)
+    }
+
+    pub fn effect(&self, now: Duration) -> Option<&Effect> {
+        self.effect
+            .as_ref()
+            .filter(|_| self.elapsed(now) < EFFECT_DURATION)
+    }
+
+    pub fn shows_big_result(&self, now: Duration) -> bool {
+        self.big_result && (self.preview.is_none() || self.elapsed(now) < EFFECT_DURATION)
+    }
+
+    pub fn preview(&self) -> Option<&Item> {
+        self.preview.as_ref()
+    }
+
+    pub fn is_animating(&self, now: Duration) -> bool {
+        self.effect(now).is_some() || (self.big_result && self.elapsed(now) < POP_DURATION)
+    }
+
+    /// Eases out past 1 and back.
+    pub fn scale(&self, now: Duration) -> f64 {
+        let t = self.elapsed(now).as_secs_f64() / POP_DURATION.as_secs_f64();
+        if t >= 1.0 {
+            return 1.0;
+        }
+        let back = t - 1.0;
+        let eased = 1.0 + 2.7 * back.powi(3) + 1.7 * back.powi(2);
+        0.4 + 0.6 * eased
+    }
+
+    /// Time until something stops moving or closes by itself.
+    pub fn next_change(&self, now: Duration) -> Option<Duration> {
+        let elapsed = self.elapsed(now);
+        let pop = self.big_result.then_some(POP_DURATION);
+        let end = (self.effect.is_some() || (self.big_result && self.preview.is_some()))
+            .then_some(EFFECT_DURATION);
+        [pop, end]
+            .into_iter()
+            .flatten()
+            .filter(|at| *at > elapsed)
+            .min()
+            .map(|at| at - elapsed)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::color::Color;
+
+    const T0: Duration = Duration::from_secs(50);
+
+    fn start(effect: WinEffect, big_result: bool, preview: bool) -> Celebration {
+        let look = WinLook {
+            effect,
+            big_result,
+            ..WinLook::default()
+        };
+        let item = preview.then(|| Item::new("p", Color::rgb(0)));
+        Celebration::new(look, item, T0, 1)
+    }
+
+    #[test]
+    fn defaults() {
+        let look = WinLook::default();
+        assert_eq!(look.effect, WinEffect::Confetti);
+        assert_eq!(look.amount, Amount::Normal);
+        assert!(look.big_result);
+    }
+
+    #[test]
+    fn random_uses_every_effect_and_repeats_for_a_seed() {
+        let look = WinLook {
+            effect: WinEffect::Random,
+            ..WinLook::default()
+        };
+        let kind = |seed| {
+            let c = Celebration::new(look, None, T0, seed);
+            c.effect(T0).unwrap().kind()
+        };
+        let mut seen = [0; 3];
+        for seed in 0..300 {
+            assert_eq!(kind(seed), kind(seed));
+            seen[kind(seed) as usize] += 1;
+        }
+        assert!(seen.iter().all(|n| *n > 60), "{seen:?}");
+    }
+
+    #[test]
+    fn everything_comes_to_rest() {
+        let end = T0 + EFFECT_DURATION;
+        for effect in [
+            WinEffect::None,
+            WinEffect::Confetti,
+            WinEffect::Fireworks,
+            WinEffect::Rays,
+            WinEffect::Random,
+        ] {
+            for big in [true, false] {
+                for preview in [true, false] {
+                    let c = start(effect, big, preview);
+                    assert_eq!(c.effect(T0).is_some(), effect != WinEffect::None);
+                    assert_eq!(c.shows_big_result(T0), big);
+                    assert!(!c.is_animating(end));
+                    assert!(c.effect(end).is_none());
+                    assert_eq!(c.next_change(end), None);
+                    assert_eq!(c.shows_big_result(end), big && !preview);
+                    // The reported times cover every change.
+                    let mut now = T0;
+                    while let Some(wait) = c.next_change(now) {
+                        let before = now + wait - Duration::from_nanos(1);
+                        assert_eq!(c.is_animating(now), c.is_animating(before));
+                        assert_eq!(c.shows_big_result(now), c.shows_big_result(before));
+                        now += wait;
+                    }
+                    assert!(!c.is_animating(now));
+                    assert_eq!(c.shows_big_result(now), c.shows_big_result(end));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn pop_is_short_and_ends_at_full_size() {
+        assert!(POP_DURATION <= Duration::from_millis(400));
+        let c = start(WinEffect::None, true, false);
+        assert!((c.scale(T0) - 0.4).abs() < 1e-9);
+        assert_eq!(c.scale(T0 + POP_DURATION), 1.0);
+        for i in 0..=100 {
+            let s = c.scale(T0 + POP_DURATION * i / 100);
+            assert!((0.39..1.1).contains(&s), "{s}");
+        }
+    }
+}

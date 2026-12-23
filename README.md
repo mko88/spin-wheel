@@ -10,13 +10,25 @@ the app shows an error message and closes.
 ## Using it
 
 - **Spin**: click the wheel or press Space. The slice at the pointer on the
-  right wins, and its name is shown under the wheel.
-- **After a win**: choose what happens to the winning item.
-  - **Ask**: **Keep** and **Remove** appear next to the winner. Spinning again
+  right wins. Its name pops up over the wheel and is shown under it.
+- **Close the big result**: click it, click the wheel or press Esc. This also
+  ends the effect. A question that is still open stays under the wheel. You do
+  not have to close it: Space spins again at once.
+- **Settings**: opens the settings in place of the item list; **Items** goes
+  back.
+- **After a win** (in Settings): choose what happens to the winning item.
+  - **Ask**: **Keep** and **Remove** appear with the winner. Spinning again
     without answering keeps the item.
   - **Keep item**: the item stays.
   - **Remove item**: the item is removed after 1.5 seconds, or as soon as you
     spin again.
+- **Effect** (in Settings): **Confetti**, **Fireworks**, **Light rays**,
+  **Random** (one of the three each time) or **None**. **Amount** makes it
+  subtle, normal or lots. Effects last 4 seconds.
+- **Big result** (in Settings): turn the pop-up off to see the winner only under
+  the wheel.
+- **Preview** (in Settings): plays the current effect and pop-up without
+  spinning. The result does not change, and the pop-up closes by itself.
 - **Undo**: brings back the last removed item, or cancels a removal that is
   about to happen. The text next to the button names the item. Press it again
   for earlier removals.
@@ -42,7 +54,7 @@ the app shows an error message and closes.
 | Space | Spin |
 | Ctrl+Z | Undo the last removal (in the text box: undo typing) |
 | F11 | Enter or leave fullscreen |
-| Esc | Leave fullscreen |
+| Esc | Close the big result and effect; otherwise leave fullscreen |
 
 The app starts with sample items. Items, removals and settings are not saved
 when it closes.

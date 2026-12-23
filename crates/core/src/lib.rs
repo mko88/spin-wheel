@@ -17,13 +17,20 @@
 //! println!("{}", wheel.winner().unwrap().name);
 //! ```
 
+mod celebration;
 mod color;
+mod effect;
 mod geometry;
 mod item;
 mod spin;
 mod wheel;
 
-pub use color::Color;
+pub use celebration::{BigResult, POP_DURATION, WinEffect, WinLook};
+pub use color::{Color, PALETTE};
+pub use effect::{
+    Amount, EFFECT_DURATION, Effect, EffectKind, Layer, MAX_LAYERS, MAX_PARTICLES, Particle, Shape,
+    Stage,
+};
 pub use geometry::Slice;
 pub use item::{Item, MAX_WEIGHT, MIN_WEIGHT, is_valid_name};
 pub use spin::SPIN_DURATION;

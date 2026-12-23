@@ -1,6 +1,8 @@
 use std::time::Duration;
 
-use crate::color::{Color, next_color};
+use crate::celebration::{BigResult, Celebration, WinLook};
+use crate::color::{Color, PALETTE, next_color};
+use crate::effect::Effect;
 use crate::geometry::{Slice, normalize, slices};
 use crate::item::{Item, is_valid_name};
 use crate::spin::{SpinPlan, plan_spin};
@@ -52,6 +54,7 @@ enum Phase {
     Spinning {
         plan: SpinPlan,
         started: Duration,
+        seed: u64,
     },
     Finished {
         id: u64,
@@ -86,6 +89,10 @@ struct Removal {
 ///
 /// Call [`update`](Self::update) when [`next_update`](Self::next_update) has
 /// passed.
+///
+/// A win starts a celebration: the big result and an effect, as set by
+/// [`WinLook`]. It never holds anything up. A new spin, an answer, adding or
+/// removing an item by hand and [`dismiss`](Self::dismiss) end it.
 #[derive(Clone, Debug)]
 pub struct SpinWheel {
     items: Vec<Item>,
@@ -97,6 +104,8 @@ pub struct SpinWheel {
     after_win: AfterWin,
     rotation: f64,
     phase: Phase,
+    win_look: WinLook,
+    celebration: Option<Celebration>,
 }
 
 impl Default for SpinWheel {
@@ -116,6 +125,8 @@ impl SpinWheel {
             after_win: AfterWin::default(),
             rotation: 0.0,
             phase: Phase::Idle,
+            win_look: WinLook::default(),
+            celebration: None,
         }
     }
 
@@ -158,7 +169,7 @@ impl SpinWheel {
         self.ids.push(self.next_id);
         self.next_id += 1;
         self.separate_colors();
-        self.phase = Phase::Idle;
+        self.clear_result();
         Ok(())
     }
 
@@ -172,8 +183,13 @@ impl SpinWheel {
         if self.removing() != Some(id) {
             self.finish_removal();
         }
-        self.phase = Phase::Idle;
+        self.clear_result();
         self.take(id, false)
+    }
+
+    fn clear_result(&mut self) {
+        self.phase = Phase::Idle;
+        self.celebration = None;
     }
 
     pub fn after_win(&self) -> AfterWin {
@@ -223,6 +239,7 @@ impl SpinWheel {
             } if *status == WinnerStatus::Asking => {
                 *status = answer;
                 *settled = true;
+                self.celebration = None;
                 Some(*id)
             }
             _ => None,
@@ -434,14 +451,19 @@ impl SpinWheel {
         }
         self.finish_removal();
         let plan = plan_spin(&self.items, self.rotation, seed)?;
-        self.phase = Phase::Spinning { plan, started: now };
+        self.phase = Phase::Spinning {
+            plan,
+            started: now,
+            seed,
+        };
+        self.celebration = None;
         Some(plan.duration)
     }
 
     /// Time from `now` until [`update`](Self::update) has something to do.
     pub fn next_update(&self, now: Duration) -> Option<Duration> {
         let due = match self.phase {
-            Phase::Spinning { plan, started } => started + plan.duration,
+            Phase::Spinning { plan, started, .. } => started + plan.duration,
             Phase::Finished {
                 status: WinnerStatus::Removing,
                 since,
@@ -458,7 +480,7 @@ impl SpinWheel {
         if self.next_update(now) != Some(Duration::ZERO) {
             return false;
         }
-        if let Phase::Spinning { plan, .. } = self.phase {
+        if let Phase::Spinning { plan, seed, .. } = self.phase {
             self.rotation = normalize(plan.end);
             let slice = self.slices().into_iter().find(|s| s.item == plan.winner);
             let within = slice.map_or(0.5, |s| (normalize(-plan.end) - s.start) / s.sweep);
@@ -470,15 +492,81 @@ impl SpinWheel {
                 since: now,
                 within,
             };
+            self.celebration = Some(Celebration::new(self.win_look, None, now, !seed));
             return true;
         }
         self.finish_removal()
     }
 
+    pub fn win_look(&self) -> WinLook {
+        self.win_look
+    }
+
+    /// Used from the next win or preview on.
+    pub fn set_win_look(&mut self, win_look: WinLook) {
+        self.win_look = win_look;
+    }
+
+    /// Plays the current look without a spin. The result stays as it is. Shows
+    /// the winner if there is one, otherwise the first item. False during a
+    /// spin.
+    pub fn preview_win(&mut self, now: Duration, seed: u64) -> bool {
+        if !self.can_edit() {
+            return false;
+        }
+        let item = self.winner().or(self.items.first()).cloned();
+        let item = item.unwrap_or_else(|| Item::new("Winner", PALETTE[0]));
+        self.celebration = Some(Celebration::new(self.win_look, Some(item), now, seed));
+        true
+    }
+
+    /// Ends the celebration. The result and an open question stay. False when
+    /// nothing was showing.
+    pub fn dismiss(&mut self, now: Duration) -> bool {
+        let showing = self.is_celebrating(now);
+        self.celebration = None;
+        showing
+    }
+
+    pub fn is_celebrating(&self, now: Duration) -> bool {
+        self.big_result(now).is_some() || self.effect(now).is_some()
+    }
+
+    pub fn big_result(&self, now: Duration) -> Option<BigResult<'_>> {
+        let celebration = self.celebration.as_ref()?;
+        if !celebration.shows_big_result(now) {
+            return None;
+        }
+        Some(BigResult {
+            item: celebration.preview().or(self.winner())?,
+            preview: celebration.preview().is_some(),
+            scale: celebration.scale(now),
+        })
+    }
+
+    /// The running effect and the time since it started.
+    pub fn effect(&self, now: Duration) -> Option<(&Effect, Duration)> {
+        let celebration = self.celebration.as_ref()?;
+        Some((celebration.effect(now)?, celebration.elapsed(now)))
+    }
+
+    /// Whether the celebration needs a new frame all the time.
+    pub fn is_animating(&self, now: Duration) -> bool {
+        self.celebration
+            .as_ref()
+            .is_some_and(|c| c.is_animating(now))
+    }
+
+    /// Time from `now` until the celebration stops moving or closes by itself.
+    /// Needs no [`update`](Self::update).
+    pub fn next_celebration_change(&self, now: Duration) -> Option<Duration> {
+        self.celebration.as_ref()?.next_change(now)
+    }
+
     /// Wheel rotation at `now`, in `0.0..360.0`.
     pub fn angle(&self, now: Duration) -> f64 {
         match self.phase {
-            Phase::Spinning { plan, started } => {
+            Phase::Spinning { plan, started, .. } => {
                 normalize(plan.angle_at(now.saturating_sub(started)))
             }
             _ => self.rotation,
@@ -533,6 +621,8 @@ impl From<AfterWin> for WinnerStatus {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::celebration::WinEffect;
+    use crate::effect::EFFECT_DURATION;
     use crate::geometry::slice_at;
 
     const T0: Duration = Duration::from_secs(1000);
@@ -1056,6 +1146,106 @@ mod tests {
         w.add_item("e").unwrap();
         assert_eq!(w.items().len(), 4);
         assert!(!names(&w).contains(&name.as_str()));
+    }
+
+    #[test]
+    fn win_starts_the_celebration() {
+        let mut w = wheel(AfterWin::Keep);
+        assert!(!w.is_celebrating(T0));
+        let length = w.start_spin(T0, 1).unwrap();
+        assert!(!w.is_celebrating(T0 + length));
+        let end = T0 + length;
+        assert!(w.update(end));
+        let big = w.big_result(end).unwrap();
+        assert_eq!((big.item, big.preview), (w.winner().unwrap(), false));
+        assert!(w.effect(end).is_some() && w.is_animating(end));
+        let later = end + EFFECT_DURATION;
+        assert!(w.effect(later).is_none() && !w.is_animating(later));
+        assert_eq!(w.next_celebration_change(later), None);
+        assert!(w.big_result(later + REMOVAL_DELAY * 100).is_some());
+        assert!(w.dismiss(later) && !w.dismiss(later));
+        assert!(w.big_result(later).is_none());
+        assert_eq!(w.state(), SpinState::Finished);
+    }
+
+    #[test]
+    fn dismissing_leaves_question_and_removal_alone() {
+        let mut w = wheel(AfterWin::Ask);
+        let (_, end) = win(&mut w, T0, 1);
+        assert!(w.dismiss(end));
+        assert_eq!(w.winner_status(), Some(WinnerStatus::Asking));
+        assert!(w.remove_winner());
+
+        for dismiss in [true, false] {
+            let mut w = wheel(AfterWin::Remove);
+            let (name, end) = win(&mut w, T0, 1);
+            if dismiss {
+                w.dismiss(end);
+            }
+            assert!(!w.update(end + REMOVAL_DELAY - TICK));
+            assert!(w.update(end + REMOVAL_DELAY));
+            let big = w.big_result(end + REMOVAL_DELAY);
+            assert_eq!(big.map(|b| b.item.name.clone()), (!dismiss).then_some(name));
+        }
+    }
+
+    #[test]
+    fn moving_on_ends_the_celebration() {
+        let moves: [fn(&mut SpinWheel, Duration); 5] = [
+            |w, now| assert!(w.start_spin(now, 9).is_some()),
+            |w, _| assert!(w.keep_winner()),
+            |w, _| assert!(w.remove_winner()),
+            |w, _| w.add_item("e").unwrap(),
+            |w, _| assert!(w.remove_item(0).is_some()),
+        ];
+        for step in moves {
+            let mut w = wheel(AfterWin::Ask);
+            let (_, end) = win(&mut w, T0, 1);
+            assert!(w.can_spin() && w.is_celebrating(end));
+            step(&mut w, end);
+            assert!(!w.is_celebrating(end) && !w.is_animating(end));
+        }
+    }
+
+    #[test]
+    fn look_applies_from_the_next_win_or_preview() {
+        let mut w = wheel(AfterWin::Keep);
+        let (_, end) = win(&mut w, T0, 1);
+        let plain = WinLook {
+            effect: WinEffect::None,
+            big_result: false,
+            ..WinLook::default()
+        };
+        w.set_win_look(plain);
+        assert!(w.effect(end).is_some() && w.big_result(end).is_some());
+        assert!(w.preview_win(end, 1));
+        assert!(!w.is_celebrating(end));
+        let (_, end) = win(&mut w, end, 2);
+        assert!(!w.is_celebrating(end));
+        assert_eq!(w.next_celebration_change(end), None);
+    }
+
+    #[test]
+    fn preview_changes_nothing_else() {
+        let mut w = SpinWheel::default();
+        assert!(w.preview_win(T0, 1));
+        assert_eq!(w.big_result(T0).unwrap().item.name, "Winner");
+        assert_eq!(w.state(), SpinState::Idle);
+
+        let mut w = wheel(AfterWin::Ask);
+        assert!(w.preview_win(T0, 1));
+        assert_eq!(w.big_result(T0).unwrap().item.name, "a");
+        let (name, end) = win(&mut w, T0, 1);
+        let (items, angle) = (w.items().to_vec(), w.angle(end));
+        assert!(w.preview_win(end, 2));
+        let big = w.big_result(end).unwrap();
+        assert!(big.preview && big.item.name == name);
+        assert!(w.big_result(end + EFFECT_DURATION).is_none());
+        assert_eq!(w.winner_status(), Some(WinnerStatus::Asking));
+        assert_eq!((w.items(), w.angle(end)), (&items[..], angle));
+
+        w.start_spin(end, 3).unwrap();
+        assert!(!w.preview_win(end, 4) && !w.is_celebrating(end));
     }
 
     /// The pointer is on the winner whenever the winner is on the wheel.

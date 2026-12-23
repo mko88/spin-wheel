@@ -1,6 +1,7 @@
 # Later milestones
 
-- Next: save items and settings, including "After a win" (atomic writes)
+- Next: save items and settings, including "After a win" and the
+  win look (atomic writes)
 - Items: edit, reorder, disable, bulk paste
 - Weight and colour editing
 - Spin duration setting

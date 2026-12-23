@@ -1,5 +1,6 @@
-import { AboutSlint, Button, ComboBox, HorizontalBox, LineEdit, ListView, VerticalBox, Palette } from "std-widgets.slint";
+import { AboutSlint, Button, CheckBox, ComboBox, HorizontalBox, LineEdit, ListView, VerticalBox, Palette } from "std-widgets.slint";
 import { Wheel, SliceView } from "wheel.slint";
+import { BigResult, EffectOverlay } from "celebration.slint";
 
 export { SliceView }
 
@@ -14,6 +15,17 @@ export enum ResultKind {
     asking,
     removing,
     removed,
+}
+
+enum PanelPage {
+    items,
+    settings,
+}
+
+global Captions {
+    pure public function winner(result: ResultKind) -> string {
+        result == ResultKind.removing ? "Winner · removing…" : result == ResultKind.removed ? "Winner · removed" : "Winner"
+    }
 }
 
 component AboutDialog inherits PopupWindow {
@@ -127,7 +139,7 @@ component ResultBar {
                 padding-right: 28px;
                 alignment: center;
                 Text {
-                    text: root.result == ResultKind.removing ? "Winner · removing…" : root.result == ResultKind.removed ? "Winner · removed" : "Winner";
+                    text: Captions.winner(root.result);
                     color: root.ink;
                     font-size: 12px;
                     horizontal-alignment: center;
@@ -165,6 +177,32 @@ component ResultBar {
             name: root.undo-name;
             undo => {
                 root.undo();
+            }
+        }
+    }
+}
+
+component SettingRow {
+    in property <string> label;
+    in property <[string]> model;
+    in-out property <int> current-index;
+    callback selected();
+
+    HorizontalLayout {
+        spacing: 8px;
+        Text {
+            width: 84px;
+            text: root.label;
+            color: Palette.foreground;
+            font-size: 14px;
+            vertical-alignment: center;
+        }
+        ComboBox {
+            model: root.model;
+            current-index <=> root.current-index;
+            accessible-label: root.label;
+            selected => {
+                root.selected();
             }
         }
     }
@@ -226,6 +264,19 @@ export component AppWindow inherits Window {
     in property <string> undo-name;
     in property <[string]> after-win-labels;
     in-out property <int> after-win;
+    in property <[string]> effect-labels;
+    in-out property <int> win-effect;
+    in property <[string]> amount-labels;
+    in-out property <int> win-amount;
+    in-out property <bool> show-big-result;
+    in property <bool> celebrating;
+    in property <bool> animating;
+    in property <[color]> effect-colors;
+    in property <bool> big-result;
+    in property <bool> big-preview;
+    in property <string> big-name;
+    in property <color> big-fill;
+    in property <color> big-ink;
     in property <string> winner-name;
     in property <color> winner-fill;
     in property <color> winner-ink;
@@ -237,12 +288,23 @@ export component AppWindow inherits Window {
     callback add-item(string) -> bool;
     callback remove-item(int);
     callback after-win-selected(int);
+    // Effect, amount, big result.
+    callback win-look-changed(int, int, bool);
+    callback preview();
+    callback dismiss();
+    pure callback big-scale(duration) -> float;
+    pure callback effect-path(int, duration, float, float, float) -> string;
     callback keep-winner();
     callback remove-winner();
     callback undo();
     callback reset();
 
     private property <length> row-height: 40px;
+    private property <PanelPage> page: PanelPage.items;
+
+    function change-win-look() {
+        root.win-look-changed(root.win-effect, root.win-amount, root.show-big-result);
+    }
 
     function start-spin() {
         if root.can-spin {
@@ -331,6 +393,10 @@ export component AppWindow inherits Window {
                 }
                 return accept;
             }
+            if event.text == Key.Escape && root.celebrating {
+                root.dismiss();
+                return accept;
+            }
             if event.text == Key.Escape && root.full-screen {
                 root.toggle-full-screen();
                 return accept;
@@ -346,37 +412,71 @@ export component AppWindow inherits Window {
             padding: 20px;
             spacing: root.full-screen ? 0px : 20px;
 
-            VerticalLayout {
-                spacing: 12px;
+            Rectangle {
                 horizontal-stretch: 1;
-                Wheel {
-                    slices: root.slices;
-                    rotation: (root.spinning ? root.frame-angle(animation-tick()) : root.rest-angle) * 1deg;
-                    spinning: root.spinning;
-                    can-spin: root.can-spin;
-                    winner-path: root.winner-path;
-                    spin => {
-                        root.start-spin();
+                VerticalLayout {
+                    spacing: 12px;
+                    wheel := Wheel {
+                        slices: root.slices;
+                        rotation: (root.spinning ? root.frame-angle(animation-tick()) : root.rest-angle) * 1deg;
+                        spinning: root.spinning;
+                        can-spin: root.can-spin;
+                        winner-path: root.winner-path;
+                        spin => {
+                            root.start-spin();
+                        }
+                    }
+                    ResultBar {
+                        result: root.result;
+                        spinning: root.spinning;
+                        can-spin: root.can-spin;
+                        name: root.winner-name;
+                        fill: root.winner-fill;
+                        ink: root.winner-ink;
+                        show-undo: root.full-screen;
+                        can-undo: root.can-undo;
+                        undo-name: root.undo-name;
+                        keep => {
+                            root.answer-keep();
+                        }
+                        remove => {
+                            root.answer-remove();
+                        }
+                        undo => {
+                            root.start-undo();
+                        }
                     }
                 }
-                ResultBar {
-                    result: root.result;
-                    spinning: root.spinning;
-                    can-spin: root.can-spin;
-                    name: root.winner-name;
-                    fill: root.winner-fill;
-                    ink: root.winner-ink;
-                    show-undo: root.full-screen;
-                    can-undo: root.can-undo;
-                    undo-name: root.undo-name;
+
+                EffectOverlay {
+                    animating: root.animating;
+                    colors: root.effect-colors;
+                    center-y: wheel.height / 2;
+                    layer-path(layer, tick, width, height, center-y) => {
+                        root.effect-path(layer, tick, width, height, center-y)
+                    }
+                }
+
+                if root.big-result: BigResult {
+                    x: 0;
+                    y: 0;
+                    width: parent.width;
+                    height: wheel.height;
+                    name: root.big-name;
+                    caption: root.big-preview ? "Preview" : Captions.winner(root.result);
+                    fill: root.big-fill;
+                    ink: root.big-ink;
+                    asking: !root.big-preview && root.result == ResultKind.asking;
+                    scale: root.animating ? root.big-scale(animation-tick()) : 1;
                     keep => {
                         root.answer-keep();
                     }
                     remove => {
                         root.answer-remove();
                     }
-                    undo => {
-                        root.start-undo();
+                    dismiss => {
+                        scope.focus();
+                        root.dismiss();
                     }
                 }
             }
@@ -389,56 +489,97 @@ export component AppWindow inherits Window {
                 VerticalLayout {
                     padding: 16px;
                     spacing: 12px;
-                    Text {
-                        text: "Items (" + root.items.length + ")";
-                        color: Palette.foreground;
-                        font-size: 16px;
-                        font-weight: 600;
-                    }
-                    HorizontalLayout {
-                        spacing: 8px;
-                        name-edit := LineEdit {
-                            placeholder-text: "New item";
-                            enabled: root.can-edit;
-                            accepted => {
-                                root.add();
-                            }
-                        }
-                        Button {
-                            text: "Add";
-                            enabled: root.can-edit && root.is-valid-name(name-edit.text);
-                            clicked => {
-                                root.add();
-                            }
-                        }
-                    }
-                    list := ListView {
+                    Rectangle {
                         vertical-stretch: 1;
-                        for item[index] in root.items: ItemRow {
-                            height: root.row-height;
-                            name: item.name;
-                            fill: item.fill;
-                            enabled: root.can-edit;
-                            remove => {
-                                scope.focus();
-                                root.remove-item(index);
+                        VerticalLayout {
+                            visible: root.page == PanelPage.items;
+                            spacing: 12px;
+                            Text {
+                                text: "Items (" + root.items.length + ")";
+                                color: Palette.foreground;
+                                font-size: 16px;
+                                font-weight: 600;
+                            }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                name-edit := LineEdit {
+                                    placeholder-text: "New item";
+                                    enabled: root.can-edit;
+                                    accepted => {
+                                        root.add();
+                                    }
+                                }
+                                Button {
+                                    text: "Add";
+                                    enabled: root.can-edit && root.is-valid-name(name-edit.text);
+                                    clicked => {
+                                        root.add();
+                                    }
+                                }
+                            }
+                            list := ListView {
+                                vertical-stretch: 1;
+                                for item[index] in root.items: ItemRow {
+                                    height: root.row-height;
+                                    name: item.name;
+                                    fill: item.fill;
+                                    enabled: root.can-edit;
+                                    remove => {
+                                        scope.focus();
+                                        root.remove-item(index);
+                                    }
+                                }
                             }
                         }
-                    }
-                    HorizontalLayout {
-                        spacing: 8px;
-                        Text {
-                            text: "After a win";
-                            color: Palette.foreground;
-                            font-size: 14px;
-                            vertical-alignment: center;
-                        }
-                        ComboBox {
-                            model: root.after-win-labels;
-                            current-index <=> root.after-win;
-                            accessible-label: "After a win";
-                            selected => {
-                                root.after-win-selected(self.current-index);
+
+                        VerticalLayout {
+                            visible: root.page == PanelPage.settings;
+                            alignment: start;
+                            spacing: 12px;
+                            Text {
+                                text: "Settings";
+                                color: Palette.foreground;
+                                font-size: 16px;
+                                font-weight: 600;
+                            }
+                            SettingRow {
+                                label: "After a win";
+                                model: root.after-win-labels;
+                                current-index <=> root.after-win;
+                                selected => {
+                                    root.after-win-selected(root.after-win);
+                                }
+                            }
+                            SettingRow {
+                                label: "Effect";
+                                model: root.effect-labels;
+                                current-index <=> root.win-effect;
+                                selected => {
+                                    root.change-win-look();
+                                }
+                            }
+                            SettingRow {
+                                label: "Amount";
+                                model: root.amount-labels;
+                                current-index <=> root.win-amount;
+                                selected => {
+                                    root.change-win-look();
+                                }
+                            }
+                            CheckBox {
+                                text: "Big result";
+                                checked <=> root.show-big-result;
+                                toggled => {
+                                    root.change-win-look();
+                                }
+                            }
+                            Button {
+                                text: "Preview";
+                                enabled: root.can-edit;
+                                clicked => {
+                                    scope.focus();
+                                    root.preview();
+                                }
                             }
                         }
                     }
@@ -462,10 +603,22 @@ export component AppWindow inherits Window {
                             }
                         }
                     }
-                    Button {
-                        text: "Fullscreen (F11)";
-                        clicked => {
-                            root.toggle-full-screen();
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Button {
+                            horizontal-stretch: 1;
+                            text: root.page == PanelPage.items ? "Settings" : "Items";
+                            clicked => {
+                                scope.focus();
+                                root.page = root.page == PanelPage.items ? PanelPage.settings : PanelPage.items;
+                            }
+                        }
+                        Button {
+                            horizontal-stretch: 1;
+                            text: "Fullscreen (F11)";
+                            clicked => {
+                                root.toggle-full-screen();
+                            }
                         }
                     }
                 }

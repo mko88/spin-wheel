@@ -21,13 +21,19 @@ The UI must be replaceable without rewriting logic.
 
 - Core owns items and validation, add/remove, whether a spin or edit is
   allowed, winner selection, spin plan, angle at a given time, spin state,
-  result, what happens after a win, undo and reset. `SpinWheel` is its entry point.
+  result, what happens after a win, undo and reset, win look, big result and
+  effect particles. `SpinWheel` is its entry point.
 - Core has no Slint, windowing, Windows-only or filesystem dependency, and its
   API uses plain Rust types only.
 - The caller passes in time (`now`) and randomness (`seed`). Core never reads
   a clock, sleeps, spawns threads or uses OS randomness.
 - Timed steps (end of a spin, automatic removal) happen in `update(now)`; the
   UI calls it when `next_update(now)` has passed.
+- Celebration timing is separate: `next_celebration_change(now)` says when the UI
+  must redraw, `is_animating(now)` whether it needs continuous frames. Nothing
+  redraws when idle.
+- Effects have hard caps (`MAX_PARTICLES`, `MAX_LAYERS`); the UI draws one path
+  per layer.
 - Core must compile for `wasm32-unknown-unknown`; `-Full` checks it.
 - `crates/gui` maps input to core calls and core state to drawing. Path
   building and fonts live there; slice angles come from core.
@@ -83,7 +89,8 @@ falls back to running git itself). Never hand-write a version string.
 - LF line endings everywhere (`.gitattributes`).
 - File writes the app performs are atomic: temp file in the same directory,
   then rename.
-- Standard Slint widgets for everything except the wheel.
+- Standard Slint widgets for everything except the wheel, big result and
+  effects.
 - Latest stable Rust, crates and base images — check crates.io / Docker Hub,
   not memory.
 
