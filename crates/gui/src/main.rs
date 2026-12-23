@@ -28,12 +28,6 @@ const EFFECTS: [(WinEffect, &str); 5] = [
     (WinEffect::Rays, "Light rays"),
     (WinEffect::Random, "Random"),
 ];
-/// Entries of the "Amount" list.
-const AMOUNTS: [(Amount, &str); 3] = [
-    (Amount::Subtle, "Subtle"),
-    (Amount::Normal, "Normal"),
-    (Amount::Lots, "Lots"),
-];
 /// Entries of the "After a win" list.
 const AFTER_WIN: [(AfterWin, &str); 3] = [
     (AfterWin::Ask, "Ask"),
@@ -446,7 +440,8 @@ fn create(clock: Instant) -> Result<(AppWindow, Rc<App>), slint::PlatformError> 
     });
     let a = app.clone();
     window.on_win_look_changed(move |effect, amount, big_result| {
-        if let (Some(effect), Some(amount)) = (entry(&EFFECTS, effect), entry(&AMOUNTS, amount)) {
+        let amount = u8::try_from(amount).ok().and_then(Amount::new);
+        if let (Some(effect), Some(amount)) = (entry(&EFFECTS, effect), amount) {
             let look = WinLook {
                 effect,
                 amount,
@@ -502,8 +497,9 @@ fn create(clock: Instant) -> Result<(AppWindow, Rc<App>), slint::PlatformError> 
     window.set_after_win(index_of(&AFTER_WIN, after_win));
     window.set_effect_labels(labels(&EFFECTS));
     window.set_win_effect(index_of(&EFFECTS, look.effect));
-    window.set_amount_labels(labels(&AMOUNTS));
-    window.set_win_amount(index_of(&AMOUNTS, look.amount));
+    window.set_least_amount(Amount::MIN.level().into());
+    window.set_most_amount(Amount::MAX.level().into());
+    window.set_win_amount(look.amount.level().into());
     window.set_show_big_result(look.big_result);
     app.refresh();
     Ok((window, app))
@@ -616,7 +612,7 @@ mod tests {
         for (effect, layers) in [(1, 8), (2, 8), (3, 2)] {
             for preview in [false, true] {
                 let (window, app) = open();
-                window.invoke_win_look_changed(effect, 1, true);
+                window.invoke_win_look_changed(effect, 5, true);
                 if preview {
                     window.invoke_preview();
                 } else {
@@ -806,5 +802,47 @@ mod tests {
         press(&window, "x");
         press(&window, " ");
         assert_ne!(app.wheel.borrow().state(), SpinState::Spinning);
+    }
+
+    #[test]
+    fn the_amount_slider_works_by_keyboard_and_mouse() {
+        let (window, app) = open();
+        let level = || app.wheel.borrow().win_look().amount.level();
+        window.invoke_show_settings();
+        settle();
+        assert_eq!((level(), window.get_win_amount()), (5, 5.0));
+        tab_to(&window, || window.get_amount_focused());
+        press(&window, Key::RightArrow);
+        assert_eq!((level(), window.get_win_amount()), (6, 6.0));
+        press(&window, Key::Home);
+        press(&window, Key::LeftArrow);
+        assert_eq!((level(), window.get_win_amount()), (1, 1.0));
+        press(&window, Key::End);
+        assert_eq!((level(), window.get_win_amount()), (10, 10.0));
+        assert_eq!(count_text(&window, "10"), 1);
+
+        let (x, y, width) = (
+            window.get_amount_x(),
+            window.get_amount_y(),
+            window.get_amount_width(),
+        );
+        let point = |part: f32| slint::LogicalPosition::new(x + width * part, y);
+        let button = slint::platform::PointerEventButton::Left;
+        let send = |event| window.window().dispatch_event(event);
+        send(WindowEvent::PointerPressed {
+            position: point(0.95),
+            button,
+        });
+        for i in 0..=45 {
+            let position = point(0.95 - 0.01 * i as f32);
+            send(WindowEvent::PointerMoved { position });
+            assert_eq!(window.get_win_amount(), f32::from(level()));
+        }
+        send(WindowEvent::PointerReleased {
+            position: point(0.5),
+            button,
+        });
+        assert!((5..=6).contains(&level()), "{}", level());
+        assert_space_spins(&window, &app);
     }
 }

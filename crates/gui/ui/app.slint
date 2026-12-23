@@ -1,4 +1,4 @@
-import { AboutSlint, Button, CheckBox, ComboBox, HorizontalBox, LineEdit, ListView, VerticalBox, Palette } from "std-widgets.slint";
+import { Slider, AboutSlint, Button, CheckBox, ComboBox, HorizontalBox, LineEdit, ListView, VerticalBox, Palette } from "std-widgets.slint";
 import { ItemView, SliceView, Wheel } from "wheel.slint";
 import { BigResult, EffectOverlay } from "celebration.slint";
 
@@ -228,6 +228,49 @@ component SettingRow {
     }
 }
 
+// Whole numbers only.
+component SliderRow {
+    in property <string> label;
+    in property <int> minimum;
+    in property <int> maximum;
+    in-out property <float> value;
+    out property <bool> slider-focused: slider.has-focus;
+    out property <length> slider-x: slider.absolute-position.x;
+    out property <length> slider-y: slider.absolute-position.y + slider.height / 2;
+    out property <length> slider-width: slider.width;
+    callback selected();
+
+    HorizontalLayout {
+        spacing: 8px;
+        Text {
+            width: 84px;
+            text: root.label;
+            color: Palette.foreground;
+            font-size: 14px;
+            vertical-alignment: center;
+        }
+        slider := Slider {
+            minimum: root.minimum;
+            maximum: root.maximum;
+            step: 1;
+            value <=> root.value;
+            accessible-label: root.label;
+            changed(value) => {
+                root.value = round(value);
+                root.selected();
+            }
+        }
+        Text {
+            width: 20px;
+            text: root.value;
+            color: Palette.foreground;
+            font-size: 14px;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+        }
+    }
+}
+
 component ItemRow {
     in property <ItemView> item;
     in property <bool> enabled;
@@ -366,8 +409,10 @@ export component AppWindow inherits Window {
     in-out property <int> after-win;
     in property <[string]> effect-labels;
     in-out property <int> win-effect;
-    in property <[string]> amount-labels;
-    in-out property <int> win-amount;
+    in property <int> least-amount;
+    in property <int> most-amount;
+    // Always whole.
+    in-out property <float> win-amount;
     in-out property <bool> show-big-result;
     in property <bool> celebrating;
     in property <bool> animating;
@@ -418,6 +463,10 @@ export component AppWindow inherits Window {
     out property <int> focused-swatch: -1;
     out property <bool> style-focused: root.focused-swatch >= 0 || more-colors.has-focus || font.has-focus || defaults.has-focus;
     out property <bool> name-focused: name-edit.has-focus;
+    out property <bool> amount-focused: amount.slider-focused;
+    out property <length> amount-x: amount.slider-x;
+    out property <length> amount-y: amount.slider-y;
+    out property <length> amount-width: amount.slider-width;
     out property <angle> wheel-rotation: wheel.rotation;
     out property <length> wheel-width: wheel.width;
     out property <length> wheel-height: wheel.height;
@@ -450,6 +499,10 @@ export component AppWindow inherits Window {
     function focus-main() {
         root.focused-row = -1;
         scope.focus();
+    }
+
+    public function show-settings() {
+        root.page = PanelPage.settings;
     }
 
     // The old rows are gone, also the focused one.
@@ -798,10 +851,11 @@ export component AppWindow inherits Window {
                                     root.change-win-look();
                                 }
                             }
-                            SettingRow {
+                            amount := SliderRow {
                                 label: "Amount";
-                                model: root.amount-labels;
-                                current-index <=> root.win-amount;
+                                minimum: root.least-amount;
+                                maximum: root.most-amount;
+                                value <=> root.win-amount;
                                 selected => {
                                     root.change-win-look();
                                 }

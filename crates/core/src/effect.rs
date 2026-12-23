@@ -7,14 +7,31 @@ use crate::color::{Color, PALETTE};
 /// Length of every effect.
 pub const EFFECT_DURATION: Duration = Duration::from_secs(4);
 /// Most particles any effect uses.
-pub const MAX_PARTICLES: usize = 320;
+pub const MAX_PARTICLES: usize = 640;
 /// Most layers any effect uses.
 pub const MAX_LAYERS: usize = 8;
 
 /// Start of the last firework burst; the others spread evenly before it.
 const LAST_BURST: f64 = 2.4;
 const BURST_LIFE: f64 = 1.2;
-const SPARKS: usize = 45;
+
+/// By amount, from 1 to 10.
+const CONFETTI: [usize; 10] = [16, 32, 60, 100, 160, 220, 300, 400, 510, MAX_PARTICLES];
+/// Bursts, and sparks in each. Three bursts leave no gap between them.
+const FIREWORKS: [(usize, usize); 10] = [
+    (3, 9),
+    (3, 16),
+    (3, 26),
+    (4, 34),
+    (5, 45),
+    (5, 56),
+    (6, 60),
+    (6, 72),
+    (7, 76),
+    (7, 90),
+];
+/// Even, as two colours alternate.
+const RAYS: [usize; 10] = [4, 6, 8, 10, 12, 14, 16, 18, 20, 22];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EffectKind {
@@ -24,13 +41,34 @@ pub enum EffectKind {
     Rays,
 }
 
-/// How much of an effect to show.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Amount {
-    Subtle,
-    #[default]
-    Normal,
-    Lots,
+/// How much of an effect to show, from 1 to 10.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Amount(u8);
+
+impl Amount {
+    pub const MIN: Self = Self(1);
+    pub const MAX: Self = Self(10);
+
+    /// `None` out of range.
+    pub fn new(level: u8) -> Option<Self> {
+        (Self::MIN.0..=Self::MAX.0)
+            .contains(&level)
+            .then_some(Self(level))
+    }
+
+    pub fn level(self) -> u8 {
+        self.0
+    }
+
+    fn index(self) -> usize {
+        usize::from(self.0 - 1)
+    }
+}
+
+impl Default for Amount {
+    fn default() -> Self {
+        Self(5)
+    }
 }
 
 /// The area effects are drawn on. Lengths are in units of its height.
@@ -102,6 +140,7 @@ enum Motion {
 #[derive(Clone, Debug)]
 pub struct Effect {
     kind: EffectKind,
+    amount: Amount,
     /// With the layer each belongs to.
     motions: Vec<(usize, Motion)>,
 }
@@ -109,24 +148,19 @@ pub struct Effect {
 impl Effect {
     pub fn new(kind: EffectKind, amount: Amount, seed: u64) -> Self {
         let mut rng = Rng::with_seed(seed);
-        let pick = |subtle, normal, lots| match amount {
-            Amount::Subtle => subtle,
-            Amount::Normal => normal,
-            Amount::Lots => lots,
-        };
         let motions = match kind {
-            EffectKind::Confetti => (0..pick(80, 160, MAX_PARTICLES))
+            EffectKind::Confetti => (0..CONFETTI[amount.index()])
                 .map(|i| (i % MAX_LAYERS, fall(&mut rng)))
                 .collect(),
             EffectKind::Fireworks => {
-                let count = pick(3, 5, 7);
+                let (count, sparks) = FIREWORKS[amount.index()];
                 let interval = LAST_BURST / (count - 1) as f64;
                 (0..count)
-                    .flat_map(|i| burst_sparks(i, i as f64 * interval, &mut rng))
+                    .flat_map(|i| burst_sparks(i, i as f64 * interval, sparks, &mut rng))
                     .collect()
             }
             EffectKind::Rays => {
-                let count = pick(8, 12, 16);
+                let count = RAYS[amount.index()];
                 let step = 360.0 / count as f64;
                 let ray = |i| Motion::Ray {
                     angle: step * i as f64,
@@ -135,7 +169,11 @@ impl Effect {
                 (0..count).map(|i| (i % 2, ray(i))).collect()
             }
         };
-        Self { kind, motions }
+        Self {
+            kind,
+            amount,
+            motions,
+        }
     }
 
     pub fn kind(&self) -> EffectKind {
@@ -155,7 +193,7 @@ impl Effect {
             EffectKind::Rays => [0xffd54a, 0xffa726]
                 .map(|rgb| Layer {
                     color: Color::rgb(rgb),
-                    opacity: 0.6,
+                    opacity: 0.35 + 0.05 * f64::from(self.amount.level()),
                 })
                 .to_vec(),
         }
@@ -191,17 +229,17 @@ fn fall(rng: &mut Rng) -> Motion {
     }
 }
 
-fn burst_sparks(burst: usize, start: f64, rng: &mut Rng) -> Vec<(usize, Motion)> {
+fn burst_sparks(burst: usize, start: f64, sparks: usize, rng: &mut Rng) -> Vec<(usize, Motion)> {
     let x = between(rng, 0.15, 0.85);
     let y = between(rng, 0.15, 0.55);
     let reach = between(rng, 0.2, 0.32);
-    (0..SPARKS)
+    (0..sparks)
         .map(|i| {
             let motion = Motion::Spark {
                 x,
                 y,
                 start,
-                angle: 360.0 * (i as f64 + rng.f64()) / SPARKS as f64,
+                angle: 360.0 * (i as f64 + rng.f64()) / sparks as f64,
                 reach: reach * between(rng, 0.45, 1.0),
                 size: between(rng, 0.006, 0.011),
             };
@@ -281,7 +319,11 @@ mod tests {
         EffectKind::Fireworks,
         EffectKind::Rays,
     ];
-    const AMOUNTS: [Amount; 3] = [Amount::Subtle, Amount::Normal, Amount::Lots];
+
+    fn amounts() -> impl Iterator<Item = Amount> {
+        (1..=10).map(|level| Amount::new(level).unwrap())
+    }
+
     const STAGE: Stage = Stage {
         aspect: 1.6,
         center: (0.8, 0.45),
@@ -297,7 +339,7 @@ mod tests {
     fn same_seed_same_frames() {
         for kind in KINDS {
             let run = |seed| {
-                let e = Effect::new(kind, Amount::Normal, seed);
+                let e = Effect::new(kind, Amount::default(), seed);
                 (0..40).map(|i| frame(&e, i * 100)).collect::<Vec<_>>()
             };
             assert_eq!(run(5), run(5));
@@ -308,14 +350,45 @@ mod tests {
     }
 
     #[test]
-    fn counts_are_capped_and_grow_with_the_amount() {
+    fn amounts_are_whole_numbers_from_1_to_10() {
+        assert_eq!(Amount::default().level(), 5);
+        for level in 0..=u8::MAX {
+            let amount = Amount::new(level);
+            assert_eq!(amount.is_some(), (1..=10).contains(&level));
+            assert!(amount.is_none_or(|a| a.level() == level));
+        }
+    }
+
+    #[test]
+    fn every_amount_shows_visibly_more_than_the_one_before() {
+        // Also on screen, not only in total.
+        let drawn =
+            |e: &Effect| -> usize { (0..4000).step_by(50).map(|ms| frame(e, ms).len()).sum() };
         for kind in KINDS {
-            let mut previous = 0;
-            for amount in AMOUNTS {
+            let runs: Vec<Effect> = amounts().map(|a| Effect::new(kind, a, 1)).collect();
+            for pair in runs.windows(2) {
+                let [less, more] = [&pair[0], &pair[1]];
+                let (before, count) = (less.motions.len(), more.motions.len());
+                // A tenth more, and at least two broad rays.
+                assert!(count >= before + (before / 10).max(2), "{kind:?} {count}");
+                assert!(drawn(more) > drawn(less), "{kind:?} {count}");
+                let opacity = |e: &Effect| e.layers()[0].opacity;
+                if kind == EffectKind::Rays {
+                    assert!(opacity(more) > opacity(less));
+                }
+            }
+            assert!(runs[9].motions.len() >= runs[0].motions.len() * 5);
+        }
+    }
+
+    #[test]
+    fn particles_and_layers_are_capped() {
+        for kind in KINDS {
+            for amount in amounts() {
                 let e = Effect::new(kind, amount, 1);
-                assert!(e.motions.len() > previous && e.motions.len() <= 320);
-                previous = e.motions.len();
+                assert!(e.motions.len() <= 640);
                 assert!(e.layers().len() <= 8);
+                assert!(e.layers().iter().all(|l| (0.0..=1.0).contains(&l.opacity)));
                 assert!(e.motions.iter().all(|(l, _)| *l < e.layers().len()));
                 for ms in (0..5000).step_by(50) {
                     assert!(frame(&e, ms).len() <= e.motions.len());
@@ -329,7 +402,7 @@ mod tests {
         assert!((2..=6).contains(&EFFECT_DURATION.as_secs()));
         let end = EFFECT_DURATION.as_millis() as u64;
         for kind in KINDS {
-            for amount in AMOUNTS {
+            for amount in amounts() {
                 for seed in 0..50 {
                     let e = Effect::new(kind, amount, seed);
                     for ms in (500..2500).step_by(100) {
@@ -352,7 +425,7 @@ mod tests {
     #[test]
     fn values_are_finite_on_any_stage() {
         for kind in KINDS {
-            let e = Effect::new(kind, Amount::Lots, 3);
+            let e = Effect::new(kind, Amount::MAX, 3);
             for aspect in [0.0, 0.3, 1.0, 5.0] {
                 let stage = Stage {
                     aspect,
@@ -385,7 +458,7 @@ mod tests {
 
     #[test]
     fn at_most_three_bursts_start_in_any_second() {
-        let e = Effect::new(EffectKind::Fireworks, Amount::Lots, 1);
+        let e = Effect::new(EffectKind::Fireworks, Amount::MAX, 1);
         let mut starts: Vec<f64> = e
             .motions
             .iter()
@@ -401,7 +474,7 @@ mod tests {
 
     #[test]
     fn rays_turn_slowly_around_the_centre() {
-        let e = Effect::new(EffectKind::Rays, Amount::Normal, 1);
+        let e = Effect::new(EffectKind::Rays, Amount::default(), 1);
         let angles = |ms| -> Vec<f64> {
             frame(&e, ms)
                 .iter()
@@ -423,7 +496,7 @@ mod tests {
     fn confetti_covers_the_width_at_varied_speeds() {
         for aspect in [0.6, 1.6, 3.0] {
             let stage = Stage { aspect, ..STAGE };
-            let e = Effect::new(EffectKind::Confetti, Amount::Normal, 2);
+            let e = Effect::new(EffectKind::Confetti, Amount::default(), 2);
             // At 1.2 s, when most pieces have started and none has left.
             let pairs: Vec<(Particle, Particle)> = e
                 .motions
@@ -447,14 +520,14 @@ mod tests {
 
     #[test]
     fn sparks_spread_out_and_sink() {
-        let e = Effect::new(EffectKind::Fireworks, Amount::Subtle, 1);
+        let e = Effect::new(EffectKind::Fireworks, Amount::MIN, 1);
         let first = |ms| -> (f64, f64) {
             let sparks = e.particles(0, Duration::from_millis(ms), STAGE);
-            assert_eq!(sparks.len(), SPARKS);
+            assert_eq!(sparks.len(), FIREWORKS[0].1);
             let (low, high) = sparks
                 .iter()
                 .fold((f64::MAX, f64::MIN), |(l, h), p| (l.min(p.x), h.max(p.x)));
-            let y = sparks.iter().map(|p| p.y).sum::<f64>() / SPARKS as f64;
+            let y = sparks.iter().map(|p| p.y).sum::<f64>() / sparks.len() as f64;
             (high - low, y)
         };
         let ((_, start), (wide, _), (_, end)) = (first(0), first(300), first(1150));
@@ -464,7 +537,7 @@ mod tests {
 
     #[test]
     fn bursts_have_different_colours() {
-        let e = Effect::new(EffectKind::Fireworks, Amount::Normal, 1);
+        let e = Effect::new(EffectKind::Fireworks, Amount::default(), 1);
         let used = (0..MAX_LAYERS).filter(|l| e.motions.iter().any(|(m, _)| m == l));
         assert_eq!(used.count(), 5);
         let layers = e.layers();

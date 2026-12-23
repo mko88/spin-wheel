@@ -150,7 +150,7 @@ mod tests {
             EffectKind::Fireworks,
             EffectKind::Rays,
         ] {
-            let effect = Effect::new(kind, Amount::Lots, 7);
+            let effect = Effect::new(kind, Amount::MAX, 7);
             let stage = Stage {
                 aspect: 1.7,
                 center: (0.85, 0.45),

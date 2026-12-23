@@ -174,7 +174,7 @@ mod tests {
     fn defaults() {
         let look = WinLook::default();
         assert_eq!(look.effect, WinEffect::Confetti);
-        assert_eq!(look.amount, Amount::Normal);
+        assert_eq!(look.amount, Amount::default());
         assert!(look.big_result);
     }
 

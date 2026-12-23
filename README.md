@@ -24,8 +24,8 @@ the app shows an error message and closes.
     close it, when you spin again, or by itself after 4 seconds. With **Big
     result** off it is removed after 1.5 seconds.
 - **Effect** (in Settings): **Confetti**, **Fireworks**, **Light rays**,
-  **Random** (one of the three each time) or **None**. **Amount** makes it
-  subtle, normal or lots. Effects last 4 seconds.
+  **Random** (one of the three each time) or **None**. **Amount** sets how
+  much of it you see, from 1 to 10. Effects last 4 seconds.
 - **Big result** (in Settings): turn the pop-up off to see the winner, with
   **Keep** and **Remove**, under the wheel instead.
 - **Preview** (in Settings): plays the current effect and pop-up without
