@@ -58,8 +58,6 @@ const LONG_TAIL: f64 = 0.25;
 const LONGEST_TAIL: f64 = 0.15;
 /// Weight of the shape against the length of the slowdown.
 const SHAPE: f64 = 0.3;
-/// Share of the slice kept clear on each side of the landing range.
-const EDGE_MARGIN: f64 = 0.1;
 
 /// Position of a level in its range, 0 to 1.
 fn part(level: u8) -> f64 {
@@ -190,7 +188,7 @@ fn pick_weighted(items: &[Item], rng: &mut Rng) -> Option<usize> {
     last
 }
 
-/// Picks the winner, then the rotation that puts the pointer inside its slice.
+/// Picks the winner, then the rotation that puts the pointer on its centre.
 /// The part turn that this takes goes into the slowdown, not the speed. `None`
 /// when no item can win.
 pub(crate) fn plan_spin(
@@ -203,14 +201,12 @@ pub(crate) fn plan_spin(
     let winner = pick_weighted(items, &mut rng)?;
     let slices = slices(items);
     let slice = slices.iter().find(|s| s.item == winner)?;
-    let within = EDGE_MARGIN + (1.0 - 2.0 * EDGE_MARGIN) * rng.f64();
-    let target = slice.start + slice.sweep * within;
     let start = normalize(rotation);
     let duration = Duration::from_secs(look.seconds.level().into());
     let total = duration.as_secs_f64();
     let speed = look.top_speed(slices.len());
     let (speed_up, wanted) = look.ramps();
-    let part = normalize(-target - start) / 360.0;
+    let part = normalize(-slice.mid() - start) / 360.0;
     let (least, most) = (SLOW_DOWN.0 * total, total - speed_up);
     let (turns, slowing) = (0..=(speed * total) as u32)
         .filter_map(|whole| {
@@ -236,23 +232,16 @@ mod tests {
     use crate::geometry::slice_at;
     use crate::item::weighted;
 
-    /// Pointer position within the winning slice, 0 to 1.
-    fn landing(items: &[Item], plan: &SpinPlan) -> f64 {
-        let s = slices(items)
-            .into_iter()
-            .find(|s| s.item == plan.winner)
-            .unwrap();
-        (normalize(-plan.end) - s.start) / s.sweep
-    }
-
-    /// Distance from the pointer to the nearer slice edge, as a share of the sweep.
-    fn edge_distance(items: &[Item], plan: &SpinPlan) -> f64 {
-        let at = landing(items, plan);
-        at.min(1.0 - at)
+    /// Degrees between the pointer and the centre of the winning slice.
+    fn off_centre(items: &[Item], plan: &SpinPlan) -> f64 {
+        let slices = slices(items);
+        let slice = slices.iter().find(|s| s.item == plan.winner).unwrap();
+        let off = normalize(-plan.end) - slice.mid();
+        ((off + 180.0).rem_euclid(360.0) - 180.0).abs()
     }
 
     #[test]
-    fn final_angle_always_lands_on_the_winner() {
+    fn final_angle_is_always_the_centre_of_the_winner() {
         let mut random = Rng::with_seed(99);
         for count in [1, 2, 3, 5, 8, 13, 50, 250, 1000] {
             let sets: [Vec<f64>; 4] = [
@@ -273,26 +262,10 @@ mod tests {
                     let plan = plan_spin(&items, rotation, SpinLook::default(), seed).unwrap();
                     assert_eq!(slice_at(&slices, plan.end), Some(plan.winner));
                     assert_eq!(slice_at(&slices, normalize(plan.end)), Some(plan.winner));
-                    assert!(edge_distance(&items, &plan) > 0.099);
+                    assert!(off_centre(&items, &plan) < 1e-9);
                     rotation = plan.end;
                 }
             }
-        }
-    }
-
-    #[test]
-    fn landing_position_varies_within_the_slice() {
-        for count in [1, 4] {
-            let items = weighted(&vec![1.0; count]);
-            let mut thirds = [0u32; 3];
-            for seed in 0..3000 {
-                let at = landing(
-                    &items,
-                    &plan_spin(&items, 0.0, SpinLook::default(), seed).unwrap(),
-                );
-                thirds[((at - 0.1) / 0.8 * 3.0).clamp(0.0, 2.0) as usize] += 1;
-            }
-            assert!(thirds.iter().all(|n| *n > 800), "{thirds:?}");
         }
     }
 
@@ -357,6 +330,7 @@ mod tests {
             let items = weighted(&vec![1.0; [1, 2, 8, 30, 200][i % 5]]);
             let plan = plan_spin(&items, i as f64 * 7.3, look, i as u64).unwrap();
             assert_eq!(slice_at(&slices(&items), plan.end), Some(plan.winner));
+            assert!(off_centre(&items, &plan) < 1e-9);
             assert_eq!(plan.duration.as_secs(), u64::from(look.seconds.level()));
             assert_eq!(plan.angle_at(Duration::ZERO), plan.start);
             assert_eq!(plan.angle_at(plan.duration), plan.end);

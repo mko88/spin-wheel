@@ -164,13 +164,12 @@ impl WheelView {
             }));
         }
 
-        // The rotation that keeps the pointer in place on the winner. Without
+        // The rotation that keeps the pointer on the centre of the winner. Without
         // one, the wheel does not turn.
         let turn = self.turn * (1.0 - t);
-        let on_winner = wheel.pointer_on_winner().and_then(|(id, within)| {
+        let on_winner = wheel.last_winner().and_then(|id| {
             let share = self.shares.iter().find(|s| s.id == id)?;
-            let at = |span: &Span| span.start + span.sweep * within;
-            Some(at(&share.to) - at(&share.from))
+            Some(share.to.label - share.from.label)
         });
         let wanted = on_winner.unwrap_or(turn);
         let exact = old_angle + turn - self.angle;
@@ -244,11 +243,10 @@ fn targets(wheel: &SpinWheel) -> Vec<(u64, &Item, Span)> {
         .slices()
         .iter()
         .filter_map(|s| {
-            let label = if s.sweep >= 360.0 { 0.0 } else { s.mid() };
             let span = Span {
                 start: s.start,
                 sweep: s.sweep,
-                label,
+                label: s.mid(),
             };
             Some((wheel.item_id(s.item)?, &wheel.items()[s.item], span))
         })
@@ -504,12 +502,12 @@ mod tests {
         }
     }
 
-    /// Slice under the pointer, with some slack at the edges.
+    /// Whether the pointer is on the centre of the slice, where its name is.
     fn on_pointer(view: &WheelView, wheel: &SpinWheel, id: u64, now: Duration) -> bool {
         let at = normalize(-view.angle(wheel, now));
         view.slices(now).iter().any(|s| {
-            let inside = (at - s.start + 1e-6).rem_euclid(360.0);
-            s.id == id && inside <= s.sweep + 2e-6
+            let off = (at - s.label + 180.0).rem_euclid(360.0) - 180.0;
+            s.id == id && off.abs() < 1e-6
         })
     }
 

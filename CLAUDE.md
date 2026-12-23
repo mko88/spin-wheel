@@ -13,7 +13,7 @@ build-container.ps1    ← host wrapper: finds the dev container, runs build.sh
 ```
 
 Angles are degrees, clockwise, from the pointer at 3 o'clock. The winner is
-picked first; the final angle is computed from it. A spin speeds up, holds and
+picked first; the final angle puts the pointer on the centre of its slice. A spin speeds up, holds and
 slows down. The top speed is exactly as chosen; the slowdown takes up the part
 turn, by its shape first and then by its length. The speed is limited so that
 less than half a slice passes per frame at 60 Hz (not above 24 items).

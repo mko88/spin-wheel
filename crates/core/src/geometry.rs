@@ -10,9 +10,14 @@ pub struct Slice {
 }
 
 impl Slice {
-    /// Angle of the slice's centre line.
+    /// Angle of the centre line, where the name is and the pointer lands. 0 on
+    /// a full circle.
     pub fn mid(&self) -> f64 {
-        self.start + self.sweep / 2.0
+        if self.sweep >= 360.0 {
+            0.0
+        } else {
+            self.start + self.sweep / 2.0
+        }
     }
 }
 

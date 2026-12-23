@@ -69,8 +69,6 @@ enum Phase {
         since: Duration,
         /// That time, if set.
         closing: Option<Duration>,
-        /// Pointer position within the winner's slice, 0 to 1.
-        within: f64,
     },
 }
 
@@ -577,11 +575,11 @@ impl SpinWheel {
     /// Turns the wheel so that the pointer is back at its place in the
     /// winner's slice.
     fn point_at_winner(&mut self) {
-        if let Phase::Finished { within, .. } = self.phase
+        if let Phase::Finished { .. } = self.phase
             && let Some(winner) = self.winner_index()
             && let Some(slice) = self.slices().into_iter().find(|s| s.item == winner)
         {
-            self.rotation = normalize(-(slice.start + slice.sweep * within));
+            self.rotation = normalize(-slice.mid());
         }
     }
 
@@ -786,8 +784,6 @@ impl SpinWheel {
         }
         if let Phase::Spinning { plan, seed, .. } = self.phase {
             self.rotation = normalize(plan.end);
-            let slice = self.slices().into_iter().find(|s| s.item == plan.winner);
-            let within = slice.map_or(0.5, |s| (normalize(-plan.end) - s.start) / s.sweep);
             self.phase = Phase::Finished {
                 id: self.ids[plan.winner],
                 item: self.items[plan.winner].clone(),
@@ -795,7 +791,6 @@ impl SpinWheel {
                 settled: false,
                 since: now,
                 closing: self.win_look.closing(),
-                within,
             };
             self.celebration = Some(Celebration::new(self.win_look, None, now, !seed));
             return true;
@@ -877,10 +872,10 @@ impl SpinWheel {
         preview.or(self.celebration.as_ref())
     }
 
-    /// The winner, on the wheel or not, and the pointer's place in its slice.
-    pub(crate) fn pointer_on_winner(&self) -> Option<(u64, f64)> {
+    /// The winner, on the wheel or not.
+    pub(crate) fn last_winner(&self) -> Option<u64> {
         match self.phase {
-            Phase::Finished { id, within, .. } => Some((id, within)),
+            Phase::Finished { id, .. } => Some(id),
             _ => None,
         }
     }
@@ -2266,10 +2261,14 @@ mod tests {
         assert!(!w.preview_win(end, 4) && !w.is_celebrating(end));
     }
 
-    /// The pointer is on the winner whenever the winner is on the wheel.
+    /// The pointer is on the centre of the winner whenever that is on the wheel.
     fn assert_pointer_on_winner(w: &SpinWheel, now: Duration) {
         if let Some(winner) = w.winner_index() {
-            assert_eq!(slice_at(&w.slices(), w.angle(now)), Some(winner));
+            let slices = w.slices();
+            assert_eq!(slice_at(&slices, w.angle(now)), Some(winner));
+            let slice = slices.iter().find(|s| s.item == winner).unwrap();
+            let off = (normalize(-w.angle(now)) - slice.mid() + 180.0).rem_euclid(360.0) - 180.0;
+            assert!(off.abs() < 1e-9, "{off}");
         }
     }
 
@@ -2301,23 +2300,28 @@ mod tests {
     }
 
     #[test]
-    fn restoring_items_keeps_the_place_within_the_winning_slice() {
-        let within = |w: &SpinWheel| {
-            let slice = w
-                .slices()
-                .into_iter()
-                .find(|s| Some(s.item) == w.winner_index())
-                .unwrap();
-            (normalize(-w.angle(T0)) - slice.start) / slice.sweep
-        };
-        for seed in 0..100 {
-            let mut w = SpinWheel::with_names(["a", "b", "c", "d"]);
-            w.remove_item(1).unwrap();
-            w.remove_item(0).unwrap();
-            win(&mut w, T0, seed);
-            let before = within(&w);
-            while w.undo().is_some() {
-                assert!((within(&w) - before).abs() < 1e-9);
+    fn undo_and_redo_keep_the_winner_centred() {
+        for left in 1..=4 {
+            for seed in 0..50 {
+                let mut w = SpinWheel::with_names(["a", "b", "c", "d", "e"]);
+                for i in 0..5 - left {
+                    w.remove_item((seed as usize + i) % w.items().len())
+                        .unwrap();
+                }
+                let end = win(&mut w, T0, seed).1;
+                assert_pointer_on_winner(&w, end);
+                for _ in 0..2 {
+                    while w.undo().is_some() {
+                        assert!(w.winner_index().is_some());
+                        assert_pointer_on_winner(&w, end);
+                    }
+                    assert_eq!(w.items().len(), 5);
+                    while w.redo().is_some() {
+                        assert!(w.winner_index().is_some());
+                        assert_pointer_on_winner(&w, end);
+                    }
+                    assert_eq!(w.items().len(), left);
+                }
             }
         }
     }
