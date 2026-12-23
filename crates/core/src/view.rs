@@ -15,7 +15,8 @@ pub struct ShownSlice<'a> {
     pub item: &'a Item,
     pub start: f64,
     pub sweep: f64,
-    /// Angle for the label. 0 on a full circle, otherwise the centre line.
+    /// Angle for the label: 0 or 360 on a full circle, otherwise the centre
+    /// line.
     pub label: f64,
 }
 
@@ -100,8 +101,8 @@ impl WheelView {
         let old_angle = std::mem::replace(&mut self.angle, wheel.angle(now));
         let current = self.shares.iter().filter(|s| !s.leaving);
         if current
-            .map(|s| (s.id, s.to))
-            .eq(targets.iter().map(|(id, _, span)| (*id, *span)))
+            .map(|s| (s.id, s.to.start, s.to.sweep))
+            .eq(targets.iter().map(|(id, _, to)| (*id, to.start, to.sweep)))
         {
             let shares = self.shares.iter_mut().filter(|s| !s.leaving);
             for (share, (_, item, _)) in shares.zip(&targets) {
@@ -128,10 +129,13 @@ impl WheelView {
             let from = shown.iter().find(|(i, _)| *i == id).map(|(_, span)| *span);
             let target = targets.iter().find(|(i, _, _)| *i == id);
             let mut from = from.unwrap_or(Span::empty(from_end));
-            let to = target.map_or(Span::empty(to_end), |(_, _, span)| *span);
+            let mut to = target.map_or(Span::empty(to_end), |(_, _, span)| *span);
             (from_end, to_end) = (from.end(), to.end());
-            if from.sweep >= 360.0 && to.label > 180.0 {
-                from.label += 360.0;
+            // On a full circle 0 and 360 are the same: take the shorter way.
+            if from.sweep >= 360.0 {
+                from.label = if to.label > 180.0 { 360.0 } else { 0.0 };
+            } else if to.sweep >= 360.0 && from.label > 180.0 {
+                to.label = 360.0;
             }
             let item = target.map(|(_, item, _)| *item);
             let item = item.or_else(|| old.iter().find(|s| s.id == id).map(|s| &s.item));
@@ -376,12 +380,43 @@ mod tests {
                 for _ in 0..400 {
                     let before = view.slices(now);
                     now += MS;
-                    assert!(jump(&before, &view.slices(now)) < 3.0);
+                    // The long way round would be faster.
+                    assert!(jump(&before, &view.slices(now)) < 0.8);
                     for s in view.slices(now) {
                         let from_start = (s.label - s.start).rem_euclid(360.0);
                         assert!(from_start <= s.sweep + 1e-6 || s.sweep >= 360.0, "{s:?}");
                     }
                 }
+                assert_at_rest(&view, &w, now);
+            }
+        }
+    }
+
+    #[test]
+    fn a_full_circle_opens_the_short_way() {
+        for (fresh, label) in [(false, 360.0), (true, 0.0)] {
+            for (add, middle) in [(false, 270.0), (true, 90.0)] {
+                let mut w = SpinWheel::with_names(["a", "b"]);
+                let mut view = WheelView::new(&w, T0);
+                w.remove_item(0).unwrap();
+                view.sync(&w, T0);
+                let mut now = T0 + RESIZE_DURATION;
+                if fresh {
+                    view = WheelView::new(&w, now);
+                }
+                assert_eq!(view.slices(now)[0].label, label);
+                if add {
+                    w.add_item("c").unwrap();
+                } else {
+                    w.undo().unwrap();
+                }
+                view.sync(&w, now);
+                for _ in 0..400 {
+                    let shown = view.slices(now);
+                    now += MS;
+                    assert!(jump(&shown, &view.slices(now)) < 0.8);
+                }
+                assert!(view.slices(now).iter().any(|s| s.label == middle));
                 assert_at_rest(&view, &w, now);
             }
         }
@@ -498,6 +533,44 @@ mod tests {
             }
         }
         assert!(moved_with_winner > 1000, "{moved_with_winner}");
+    }
+
+    /// Spins until the winner fits. Returns its landing time.
+    fn win(w: &mut SpinWheel, now: Duration, seed: u64, fits: impl Fn(u64) -> bool) -> Duration {
+        for seed in seed.. {
+            let mut next = w.clone();
+            let end = now + next.start_spin(now, seed).unwrap();
+            assert!(next.update(end));
+            if fits(next.item_id(next.winner_index().unwrap()).unwrap()) {
+                *w = next;
+                return end;
+            }
+        }
+        unreachable!()
+    }
+
+    #[test]
+    fn pointer_stays_on_the_winner_when_many_items_return() {
+        let mut half_turns = 0;
+        for seed in 0..50 {
+            let mut w = SpinWheel::with_names(vec!["x"; 12]);
+            w.set_after_win(AfterWin::Remove, T0);
+            let mut now = T0;
+            for _ in 0..10 {
+                now = win(&mut w, now, seed, |id| id > 1);
+                assert!(w.dismiss(now));
+            }
+            now = win(&mut w, now, seed, |id| id == 1);
+            let mut view = WheelView::new(&w, now);
+            assert!(w.reset());
+            view.sync(&w, now);
+            assert_eq!(view.slices(now).len(), 12);
+            half_turns += u32::from(view.turn.abs() > 180.0);
+            for ms in 0..=400 {
+                assert!(on_pointer(&view, &w, 1, now + MS * ms), "{seed} {ms}");
+            }
+        }
+        assert!(half_turns > 10, "{half_turns}");
     }
 
     #[test]
