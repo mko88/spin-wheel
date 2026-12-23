@@ -52,6 +52,9 @@ pub enum WinnerStatus {
     Removed,
 }
 
+/// Slices of equal weight differ in sweep by less, in degrees.
+const SWEEP_ROUNDING: f64 = 1e-9;
+
 #[derive(Clone, Debug)]
 enum Phase {
     Idle,
@@ -621,7 +624,7 @@ impl SpinWheel {
                 let next = slices.partition_point(|s| id(s) < wanted);
                 let before = next.checked_sub(1).map_or(last, |i| &slices[i]);
                 let after = slices.get(next).unwrap_or(first);
-                if id(after) == wanted || after.sweep < before.sweep {
+                if id(after) == wanted || after.sweep < before.sweep - SWEEP_ROUNDING {
                     after
                 } else {
                     before
@@ -2500,7 +2503,7 @@ mod tests {
         let next = ids.iter().position(|id| *id > before).unwrap_or(0);
         let last = (next + ids.len() - 1) % ids.len();
         let sweep = |at: usize| w.slices()[at].sweep;
-        let near = if sweep(next) < sweep(last) {
+        let near = if sweep(next) < sweep(last) - 1e-9 {
             next
         } else {
             last
@@ -2563,7 +2566,12 @@ mod tests {
 
     #[test]
     fn the_nearer_centre_comes_to_the_pointer() {
-        for (weights, wanted) in [([1.0, 1.0, 2.0], 0), ([2.0, 1.0, 1.0], 2), ([1.0; 3], 0)] {
+        for (weights, wanted) in [
+            ([1.0, 1.0, 2.0], 0),
+            ([2.0, 1.0, 1.0], 2),
+            ([1.001, 1.0, 1.0], 2),
+            ([1.0; 3], 0),
+        ] {
             let mut w = SpinWheel::with_items(crate::item::weighted(&weights));
             for seed in 0.. {
                 win(&mut w, T0, seed);
@@ -2573,6 +2581,24 @@ mod tests {
             }
             assert!(w.remove_winner());
             assert_eq!(centred(&w, T0), Some(wanted), "{weights:?}");
+        }
+    }
+
+    #[test]
+    fn between_alike_neighbours_the_wheel_turns_clockwise() {
+        for weight in [1.0, 0.1, 3.7] {
+            for count in 2..=60 {
+                for removed in 0..count {
+                    let items = crate::item::weighted(&vec![weight; count]);
+                    let mut w = SpinWheel::with_items(items);
+                    w.settle(Some(removed as u64));
+                    assert_eq!(centred(&w, T0), Some(removed as u64));
+                    w.remove_item(removed).unwrap();
+                    let before = (removed + count - 1) % count;
+                    let on = centred(&w, T0);
+                    assert_eq!(on, Some(before as u64), "{weight} {count} {removed}");
+                }
+            }
         }
     }
 
