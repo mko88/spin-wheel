@@ -983,6 +983,13 @@ mod tests {
     }
 
     /// Runs `changed` handlers.
+    /// Until a row just opened is in view.
+    fn show_open_row() {
+        for _ in 0..8 {
+            i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(16));
+        }
+    }
+
     fn settle() {
         i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(1));
     }
@@ -1821,10 +1828,11 @@ mod tests {
             resize(&window, size);
             let (top, bottom) = (window.get_list_top(), window.get_list_bottom());
             for row in [1, 2, 0, 3, 4, 5, 6, 5, 3, 1] {
+                let before = window.get_reveals();
                 window.invoke_toggle_item(row);
-                for _ in 0..5 {
-                    settle();
-                }
+                show_open_row();
+                let reveals = window.get_reveals() - before;
+                assert!(reveals <= 4, "{size:?} {row} {reveals}");
                 let texts = visible_texts(&window);
                 let find = |text: &str| texts.iter().find(|i| text_of(i) == text).map(bounds);
                 let first = find("▾").unwrap_or_else(|| panic!("{size:?} {row}"));
@@ -1853,8 +1861,7 @@ mod tests {
                 });
                 resize(&window, size);
                 window.invoke_start_edit(row);
-                settle();
-                settle();
+                show_open_row();
                 assert!(window.get_edit_focused(), "{size:?} {row}");
                 let place = || {
                     let boxes = all::<slint::private_unstable_api::re_exports::TextInput>(&window);
@@ -1870,7 +1877,7 @@ mod tests {
                     "{size:?} {row} {:?} {top} {bottom}",
                     place()
                 );
-                i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(200));
+                show_open_row();
                 // To the slider, the last control.
                 for _ in 0..15 {
                     press(&window, Key::Tab);

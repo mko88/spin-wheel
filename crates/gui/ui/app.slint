@@ -695,12 +695,15 @@ export component AppWindow inherits Window {
     private property <length> focused-top;
     private property <length> focused-bottom;
     private property <int> scroll-count;
+    // How often a row or control was scrolled into view.
+    out property <int> reveals;
     out property <bool> edit-focused;
     // Any control of the open row's panel.
     out property <bool> panel-focused;
     private property <bool> wants-text;
-    // The rows move while one opens; keep it in view until they rest.
-    private property <bool> opening;
+    // Steps left to scroll the row just opened into view. The list only knows
+    // the places of its rows after each layout.
+    private property <int> opening;
     private property <bool> asking: root.big-result && !root.big-preview && root.result == ResultKind.asking;
     private property <bool> typing: root.name-focused || root.edit-focused;
     private property <PanelPage> page: PanelPage.items;
@@ -739,15 +742,19 @@ export component AppWindow inherits Window {
             root.commit-text();
         }
         list.ensure-row-visible(index, ScrollBehavior.instant);
-        root.opening = root.open-row != index;
-        root.open-item(root.opening ? index : -1);
+        if root.open-row == index {
+            root.open-item(-1);
+        } else {
+            root.opening = 6;
+            root.open-item(index);
+        }
     }
 
     public function start-edit(index: int) {
         root.focus-main();
         list.ensure-row-visible(index, ScrollBehavior.instant);
         if root.open-row != index {
-            root.opening = true;
+            root.opening = 6;
             root.open-item(index);
         }
         root.wants-text = true;
@@ -762,9 +769,21 @@ export component AppWindow inherits Window {
     // `top` is relative to the window.
     function reveal(top: length, height: length) {
         if top < list.absolute-position.y || height > list.visible-height {
-            list.content-y += list.absolute-position.y - top;
+            root.scroll-by(list.absolute-position.y - top);
         } else if top + height > list.absolute-position.y + list.visible-height {
-            list.content-y -= top + height - list.absolute-position.y - list.visible-height;
+            root.scroll-by(list.absolute-position.y + list.visible-height - top - height);
+        }
+    }
+
+    // Stays within the list, or the list would scroll back.
+    function scroll-by(distance: length) {
+        root.scroll-to(max(min(0px, list.visible-height - list.content-height), min(0px, list.content-y + distance)));
+    }
+
+    function scroll-to(y: length) {
+        if abs((y - list.content-y) / 1px) >= 1 {
+            root.reveals += 1;
+            list.content-y = y;
         }
     }
 
@@ -904,10 +923,10 @@ export component AppWindow inherits Window {
     }
 
     Timer {
-        interval: 200ms;
-        running: root.opening;
+        interval: 16ms;
+        running: root.opening > 0;
         triggered => {
-            root.opening = false;
+            root.opening -= 1;
         }
     }
 
@@ -1138,10 +1157,13 @@ export component AppWindow inherits Window {
                                     changed height => {
                                         self.note-place();
                                     }
-                                    function note-place() {
-                                        if self.open && root.opening {
+                                    private property <int> step: self.open ? root.opening : 0;
+                                    changed step => {
+                                        if self.step > 0 {
                                             root.reveal(self.absolute-position.y, self.height);
                                         }
+                                    }
+                                    function note-place() {
                                         if root.focused-row == index {
                                             root.focused-top = self.y;
                                             root.focused-bottom = self.y + self.height;
