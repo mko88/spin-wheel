@@ -472,6 +472,7 @@ fn create() -> Result<(AppWindow, Rc<App>), slint::PlatformError> {
 
 #[cfg(test)]
 mod tests {
+    use slint::Model;
     use slint::platform::{Key, WindowEvent};
 
     use super::*;
@@ -531,6 +532,29 @@ mod tests {
             press(window, Key::Tab);
         }
         panic!("not reached");
+    }
+
+    #[test]
+    fn effects_are_drawn_over_the_whole_wheel() {
+        let (window, app) = open();
+        for preview in [false, true] {
+            if preview {
+                app.act(|wheel, now| wheel.preview_win(now, 1));
+            } else {
+                win(&app, AfterWin::Ask);
+            }
+            let (width, height) = (window.get_effects_width(), window.get_effects_height());
+            assert!(
+                width >= window.get_wheel_width() && width > 300.0,
+                "{width}"
+            );
+            assert!(
+                height >= window.get_wheel_height() && height > 300.0,
+                "{height}"
+            );
+            assert!(window.get_animating());
+            assert_eq!(window.get_effect_colors().row_count(), 8);
+        }
     }
 
     #[test]
