@@ -63,11 +63,11 @@ impl Color {
     }
 }
 
-/// Least-used palette colour that differs from both neighbours of a new last item.
-pub(crate) fn next_color(used: &[Color]) -> Color {
+/// Least-used palette colour that is not in `avoid`.
+pub(crate) fn next_color(used: &[Color], avoid: &[Color]) -> Color {
     PALETTE
         .iter()
-        .filter(|c| used.first() != Some(*c) && used.last() != Some(*c))
+        .filter(|c| !avoid.contains(c))
         .min_by_key(|c| used.iter().filter(|u| u == c).count())
         .copied()
         .unwrap_or(PALETTE[0])
@@ -94,16 +94,13 @@ mod tests {
     }
 
     #[test]
-    fn appended_colours_differ_from_neighbours() {
+    fn next_colour_cycles_the_palette_and_avoids() {
         let mut used = Vec::new();
-        for _ in 0..100 {
-            let c = next_color(&used);
-            assert_ne!(used.first(), Some(&c));
-            assert_ne!(used.last(), Some(&c));
-            used.push(c);
+        for _ in PALETTE {
+            used.push(next_color(&used, &[]));
         }
-        for c in PALETTE {
-            assert!(used[..PALETTE.len()].contains(&c));
-        }
+        assert_eq!(used, PALETTE);
+        assert_eq!(next_color(&used, &[PALETTE[0], PALETTE[1]]), PALETTE[2]);
+        assert_eq!(next_color(&used[1..], &[PALETTE[0]]), PALETTE[1]);
     }
 }

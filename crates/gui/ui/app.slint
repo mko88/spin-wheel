@@ -155,6 +155,7 @@ export component AppWindow inherits Window {
     in property <string> winner-path;
 
     pure callback frame-angle(duration) -> float;
+    pure callback is-valid-name(string) -> bool;
     callback spin();
     callback add-item(string) -> bool;
     callback remove-item(int);
@@ -272,7 +273,7 @@ export component AppWindow inherits Window {
                         }
                         Button {
                             text: "Add";
-                            enabled: root.can-edit && name-edit.text != "";
+                            enabled: root.can-edit && root.is-valid-name(name-edit.text);
                             clicked => {
                                 root.add();
                             }

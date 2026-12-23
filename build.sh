@@ -23,7 +23,7 @@ for arg in "$@"; do
 		--test) run_test=1 ;;
 		--clippy) run_clippy=1 ;;
 		--wasm) run_wasm=1 ;;
-		--full) run_fmt=1; run_wasm=1; run_clippy=1; run_test=1 ;;
+		--full) build_windows=1; run_fmt=1; run_wasm=1; run_clippy=1; run_test=1 ;;
 		*) echo "unknown flag: $arg" >&2; exit 2 ;;
 	esac
 done
@@ -46,19 +46,19 @@ fi
 
 if [ "$run_clippy" = 1 ]; then
 	echo "cargo clippy (linux)"
-	cargo clippy --all-targets -- -D warnings
+	cargo clippy --locked --all-targets -- -D warnings
 	echo "cargo clippy ($win_target)"
-	cargo clippy --all-targets --target "$win_target" -- -D warnings
+	cargo clippy --locked --all-targets --target "$win_target" -- -D warnings
 fi
 
 if [ "$run_wasm" = 1 ]; then
 	echo "cargo check core ($wasm_target)"
-	cargo check -p spin-wheel-core --target "$wasm_target"
+	cargo check --locked -p spin-wheel-core --target "$wasm_target"
 fi
 
 if [ "$run_test" = 1 ]; then
 	echo "cargo test"
-	cargo test
+	cargo test --locked
 fi
 
 mkdir -p bin
@@ -71,13 +71,13 @@ install_bin() { # install_bin <src> <name>
 
 if [ "$build_windows" = 1 ]; then
 	echo "Building Windows ($win_target)..."
-	cargo build --release --target "$win_target" -p spin-wheel
+	cargo build --locked --release --target "$win_target" -p spin-wheel
 	install_bin "$target_dir/$win_target/release/spin-wheel.exe" spin-wheel.exe
 fi
 
 if [ "$build_linux" = 1 ]; then
 	echo "Building Linux..."
-	cargo build --release -p spin-wheel
+	cargo build --locked --release -p spin-wheel
 	install_bin "$target_dir/release/spin-wheel" spin-wheel
 fi
 

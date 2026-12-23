@@ -26,7 +26,11 @@ fn main() {
         ".git/refs",
         "crates",
     ] {
-        println!("cargo:rerun-if-changed={}", root.join(p).display());
+        let path = root.join(p);
+        // A missing path makes cargo rerun this script on every build.
+        if path.exists() {
+            println!("cargo:rerun-if-changed={}", path.display());
+        }
     }
     let version = std::env::var("SPIN_WHEEL_VERSION")
         .ok()

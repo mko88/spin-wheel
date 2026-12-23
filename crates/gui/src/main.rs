@@ -1,18 +1,20 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod path;
+mod startup_error;
 
 use std::cell::RefCell;
+use std::process::ExitCode;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use slint::{ComponentHandle, ModelRc, Timer, VecModel};
-use spin_wheel_core::{Color, SpinState, SpinWheel};
+use spin_wheel_core::{Color, SpinState, SpinWheel, is_valid_name};
 
 slint::include_modules!();
 
 const VERSION: &str = env!("SPIN_WHEEL_VERSION");
-/// Half the viewbox size of the slice paths in app.slint.
+/// Half the viewbox size of the slice paths in wheel.slint.
 const PATH_RADIUS: f64 = 100.0;
 const SAMPLES: [&str; 8] = [
     "Pizza", "Sushi", "Tacos", "Ramen", "Burgers", "Curry", "Salad", "Pasta",
@@ -124,7 +126,17 @@ fn to_slint(c: Color) -> slint::Color {
     slint::Color::from_rgb_u8(c.r, c.g, c.b)
 }
 
-fn main() -> Result<(), slint::PlatformError> {
+fn main() -> ExitCode {
+    match run() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            startup_error::report(&error);
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run() -> Result<(), slint::PlatformError> {
     let window = AppWindow::new()?;
     window.set_version(VERSION.into());
 
@@ -139,6 +151,7 @@ fn main() -> Result<(), slint::PlatformError> {
     window.on_frame_angle(move |_| a.wheel.borrow().angle(a.now()) as f32);
     let a = app.clone();
     window.on_spin(move || a.spin());
+    window.on_is_valid_name(|name| is_valid_name(&name));
     let a = app.clone();
     window.on_add_item(move |name| {
         let added = a.wheel.borrow_mut().add_item(&name).is_ok();

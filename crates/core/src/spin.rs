@@ -77,13 +77,18 @@ mod tests {
     use crate::geometry::slice_at;
     use crate::item::weighted;
 
-    /// Distance from the pointer to the nearer slice edge, as a share of the sweep.
-    fn edge_distance(items: &[Item], plan: &SpinPlan) -> f64 {
+    /// Pointer position within the winning slice, 0 to 1.
+    fn landing(items: &[Item], plan: &SpinPlan) -> f64 {
         let s = slices(items)
             .into_iter()
             .find(|s| s.item == plan.winner)
             .unwrap();
-        let at = (normalize(-plan.end) - s.start) / s.sweep;
+        (normalize(-plan.end) - s.start) / s.sweep
+    }
+
+    /// Distance from the pointer to the nearer slice edge, as a share of the sweep.
+    fn edge_distance(items: &[Item], plan: &SpinPlan) -> f64 {
+        let at = landing(items, plan);
         at.min(1.0 - at)
     }
 
@@ -109,10 +114,23 @@ mod tests {
                     let plan = plan_spin(&items, rotation, seed).unwrap();
                     assert_eq!(slice_at(&slices, plan.end), Some(plan.winner));
                     assert_eq!(slice_at(&slices, normalize(plan.end)), Some(plan.winner));
-                    assert!(edge_distance(&items, &plan) > EDGE_MARGIN * 0.99);
+                    assert!(edge_distance(&items, &plan) > 0.099);
                     rotation = plan.end;
                 }
             }
+        }
+    }
+
+    #[test]
+    fn landing_position_varies_within_the_slice() {
+        for count in [1, 4] {
+            let items = weighted(&vec![1.0; count]);
+            let mut thirds = [0u32; 3];
+            for seed in 0..3000 {
+                let at = landing(&items, &plan_spin(&items, 0.0, seed).unwrap());
+                thirds[((at - 0.1) / 0.8 * 3.0).clamp(0.0, 2.0) as usize] += 1;
+            }
+            assert!(thirds.iter().all(|n| *n > 800), "{thirds:?}");
         }
     }
 

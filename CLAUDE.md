@@ -31,6 +31,11 @@ The UI must be replaceable without rewriting logic.
   building and fonts live there; slice angles come from core.
 - No trait/plugin layer, FFI or wasm bindings for hypothetical UIs.
 
+## Renderer
+
+FemtoVG (OpenGL) only. Do not enable `renderer-software`: it does not implement
+rotation, so the wheel would stand still and show the wrong winner.
+
 ## Dev container only
 
 The Windows host has no Rust toolchain and must not get one. Every cargo,

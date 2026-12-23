@@ -35,6 +35,11 @@ impl Item {
     }
 }
 
+/// Whether `name` can be used for a new item: it must not be blank.
+pub fn is_valid_name(name: &str) -> bool {
+    !name.trim().is_empty()
+}
+
 #[cfg(test)]
 pub(crate) fn weighted(weights: &[f64]) -> Vec<Item> {
     weights

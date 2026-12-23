@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use crate::color::{Color, next_color};
 use crate::geometry::{Slice, normalize, slices};
-use crate::item::Item;
+use crate::item::{Item, is_valid_name};
 use crate::spin::{SpinPlan, plan_spin};
 
 /// Why an item was not added.
@@ -31,7 +31,8 @@ enum Phase {
 /// The wheel: its items, rotation and current spin.
 ///
 /// Items cannot change during a spin. Changing them afterwards clears the
-/// result.
+/// result, and recolours as few items as needed to keep touching slices
+/// distinguishable.
 #[derive(Clone, Debug)]
 pub struct SpinWheel {
     items: Vec<Item>,
@@ -77,12 +78,19 @@ impl SpinWheel {
         if !self.can_edit() {
             return Err(AddError::Spinning);
         }
-        let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
-        if name.is_empty() {
+        if !is_valid_name(name) {
             return Err(AddError::BlankName);
         }
-        let used: Vec<Color> = self.items.iter().map(|i| i.color).collect();
-        self.items.push(Item::new(name, next_color(&used)));
+        let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
+        let ring = self.ring();
+        let neighbours: Vec<Color> = [ring.first(), ring.last()]
+            .into_iter()
+            .flatten()
+            .map(|i| self.items[*i].color)
+            .collect();
+        let color = next_color(&self.colors(), &neighbours);
+        self.items.push(Item::new(name, color));
+        self.separate_colors();
         self.phase = Phase::Idle;
         Ok(())
     }
@@ -93,7 +101,39 @@ impl SpinWheel {
             return None;
         }
         self.phase = Phase::Idle;
-        Some(self.items.remove(index))
+        let removed = self.items.remove(index);
+        self.separate_colors();
+        Some(removed)
+    }
+
+    fn colors(&self) -> Vec<Color> {
+        self.items.iter().map(|i| i.color).collect()
+    }
+
+    /// Indices of the items that have a slice, in wheel order.
+    fn ring(&self) -> Vec<usize> {
+        self.slices().iter().map(|s| s.item).collect()
+    }
+
+    /// Recolours every second item of each run of equal neighbours.
+    fn separate_colors(&mut self) {
+        let ring = self.ring();
+        let n = ring.len();
+        if n < 2 {
+            return;
+        }
+        let color = |items: &[Item], at: usize| items[ring[at % n]].color;
+        // Start at a run boundary, so no run wraps past the end of the walk.
+        let first = (0..n)
+            .find(|i| color(&self.items, *i) != color(&self.items, i + n - 1))
+            .unwrap_or(0);
+        for at in first + 1..=first + n {
+            let previous = color(&self.items, at - 1);
+            if color(&self.items, at) == previous {
+                let avoid = [previous, color(&self.items, at + 1)];
+                self.items[ring[at % n]].color = next_color(&self.colors(), &avoid);
+            }
+        }
     }
 
     pub fn can_edit(&self) -> bool {
@@ -234,6 +274,85 @@ mod tests {
         assert_eq!(w.remove_item(0).unwrap().name, "one");
         assert_eq!(w.remove_item(4), None);
         assert_eq!(w.items().len(), 4);
+    }
+
+    fn assert_neighbours_differ(w: &SpinWheel) {
+        let slices = w.slices();
+        for (i, s) in slices.iter().enumerate() {
+            let next = &slices[(i + 1) % slices.len()];
+            if s.item != next.item {
+                assert_ne!(w.items()[s.item].color, w.items()[next.item].color);
+            }
+        }
+    }
+
+    #[test]
+    fn edits_keep_neighbour_colours_apart() {
+        let mut random = fastrand::Rng::with_seed(4);
+        let mut recoloured = 0;
+        for start in [0, 2, 3, 13, 14, 40] {
+            let mut w = SpinWheel::with_names(vec!["x"; start]);
+            assert_neighbours_differ(&w);
+            for _ in 0..2000 {
+                let mut expected = w.items().to_vec();
+                if expected.is_empty() || (expected.len() < 45 && random.bool()) {
+                    w.add_item("x").unwrap();
+                    assert_eq!(w.items()[..expected.len()], expected);
+                } else {
+                    let n = expected.len();
+                    let at = random.usize(..n);
+                    let clash =
+                        n > 2 && expected[(at + 1) % n].color == expected[(at + n - 1) % n].color;
+                    w.remove_item(at).unwrap();
+                    expected.remove(at);
+                    let changed = w
+                        .items()
+                        .iter()
+                        .zip(&expected)
+                        .filter(|(a, b)| a != b)
+                        .count();
+                    assert_eq!(changed, usize::from(clash && n > 3));
+                    recoloured += changed;
+                }
+                assert_neighbours_differ(&w);
+            }
+        }
+        assert!(recoloured > 0);
+    }
+
+    #[test]
+    fn edits_separate_runs_of_equal_colours() {
+        for n in 2..9 {
+            let mut items = crate::item::weighted(&vec![1.0; n + 1]);
+            items[1].weight = 0.0;
+            let mut w = SpinWheel::with_items(items.clone());
+            w.remove_item(n).unwrap();
+            assert_neighbours_differ(&w);
+            let changed = w
+                .items()
+                .iter()
+                .filter(|i| i.color != items[0].color)
+                .count();
+            let slices = n - 1;
+            assert_eq!(changed, if slices < 2 { 0 } else { slices.div_ceil(2) });
+        }
+    }
+
+    #[test]
+    fn spin_lasts_seconds() {
+        let mut w = SpinWheel::with_names(["a", "b"]);
+        let length = w.start_spin(T0, 1).unwrap();
+        assert!((3..=10).contains(&length.as_secs()), "{length:?}");
+        assert!(!w.update(T0 + Duration::from_secs(2)));
+        assert_eq!(w.state(), SpinState::Spinning);
+    }
+
+    #[test]
+    fn name_validity_matches_add() {
+        for name in ["", " ", "\t \n", "\u{3000}", "a", " a b "] {
+            let added = SpinWheel::default().add_item(name).is_ok();
+            assert_eq!(is_valid_name(name), added, "{name:?}");
+        }
     }
 
     #[test]

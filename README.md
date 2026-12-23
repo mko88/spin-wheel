@@ -2,6 +2,11 @@
 
 A small native Windows app that picks a random item by spinning a wheel.
 
+## Requirements
+
+Windows with a graphics driver that supports OpenGL 2.0 or newer. Without one
+the app shows an error message and closes.
+
 ## Using it
 
 - **Spin**: click the wheel or press Space. The slice at the pointer on the
@@ -9,6 +14,7 @@ A small native Windows app that picks a random item by spinning a wheel.
 - **Add an item**: type a name in the box on the right, then press Enter or
   **Add**.
 - **Remove an item**: press **×** next to it.
+- An item may change colour after a removal so that touching slices differ.
 - Items cannot be changed while the wheel is spinning.
 - Names too long for a slice are shortened with "…". With very many items the
   wheel shows colours only; the winner's name still appears under it.
