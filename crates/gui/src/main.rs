@@ -244,6 +244,7 @@ fn show_state(window: &AppWindow, wheel: &SpinWheel, now: Duration) {
         window.set_big_preview(big.preview);
     }
     window.set_big_result(big.is_some());
+    window.set_big_win(wheel.is_big_win());
     window.set_celebrating(wheel.is_celebrating(now));
     window.set_effect_colors(ModelRc::new(VecModel::from(effect_colors(wheel, now))));
     window.set_animating(wheel.is_animating(now));
@@ -559,7 +560,7 @@ mod tests {
 
     #[test]
     fn keys_work_after_escape_from_a_big_result_button() {
-        for tabs in 0..4 {
+        for tabs in 0..3 {
             let (window, app) = open();
             win(&app, AfterWin::Ask);
             for _ in 0..tabs {

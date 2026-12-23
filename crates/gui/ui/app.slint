@@ -351,6 +351,8 @@ export component AppWindow inherits Window {
     in property <bool> animating;
     in property <[color]> effect-colors;
     in property <bool> big-result;
+    // The big result announced this win, so the row under the wheel does not.
+    in property <bool> big-win;
     in property <bool> big-preview;
     in property <ItemView> big-item;
     in property <ItemView> winner;
@@ -544,7 +546,7 @@ export component AppWindow inherits Window {
                         }
                     }
                     ResultBar {
-                        result: root.result;
+                        result: root.big-win ? ResultKind.none : root.result;
                         spinning: root.spinning;
                         can-spin: root.can-spin;
                         winner: root.winner;

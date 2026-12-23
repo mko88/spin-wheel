@@ -10,10 +10,10 @@ the app shows an error message and closes.
 ## Using it
 
 - **Spin**: click the wheel or press Space. The slice at the pointer on the
-  right wins. Its name pops up over the wheel and is shown under it.
+  right wins. Its name pops up over the wheel.
 - **Close the big result**: click it, click the wheel or press Esc. This also
-  ends the effect. A question that is still open stays under the wheel. You do
-  not have to close it: Space spins again at once.
+  ends the effect. If you were asked to keep or remove the item, closing keeps
+  it. You do not have to close it: Space spins again at once.
 - **Settings**: opens the settings in place of the item list; **Items** goes
   back.
 - **After a win** (in Settings): choose what happens to the winning item.
@@ -25,8 +25,8 @@ the app shows an error message and closes.
 - **Effect** (in Settings): **Confetti**, **Fireworks**, **Light rays**,
   **Random** (one of the three each time) or **None**. **Amount** makes it
   subtle, normal or lots. Effects last 4 seconds.
-- **Big result** (in Settings): turn the pop-up off to see the winner only under
-  the wheel.
+- **Big result** (in Settings): turn the pop-up off to see the winner, with
+  **Keep** and **Remove**, under the wheel instead.
 - **Preview** (in Settings): plays the current effect and pop-up without
   spinning. The result does not change, and the pop-up closes by itself.
 - **Undo**: brings back the last removed item, or cancels a removal that is

@@ -98,6 +98,15 @@ impl Celebration {
             .filter(|_| self.elapsed(now) < EFFECT_DURATION)
     }
 
+    /// Whether it has a big result, for as long as it runs.
+    pub fn has_big_result(&self) -> bool {
+        self.big_result
+    }
+
+    pub fn is_showing(&self, now: Duration) -> bool {
+        self.shows_big_result(now) || self.effect(now).is_some()
+    }
+
     pub fn shows_big_result(&self, now: Duration) -> bool {
         self.big_result && (self.preview.is_none() || self.elapsed(now) < EFFECT_DURATION)
     }
