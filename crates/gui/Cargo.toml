@@ -9,6 +9,8 @@ publish = false
 [dependencies]
 spin-wheel-core = { path = "../core" }
 fastrand = "2.5.0"
+# Tells whether the window is active. Same version as slint.
+i-slint-core = { version = "=1.19.1", default-features = false }
 raw-window-handle = "0.6.2"
 slint = { version = "1.19.1", default-features = false, features = ["std", "compat-1-18", "backend-winit", "renderer-femtovg", "accessibility", "raw-window-handle-06"] }
 unicode-segmentation = "1.14.0"
@@ -31,6 +33,5 @@ slint-build = "1.19.1"
 
 [dev-dependencies]
 i-slint-backend-testing = "=1.19.1"
-i-slint-core = "=1.19.1"
 tempfile = "3.27.0"
 vtable = "0.5"

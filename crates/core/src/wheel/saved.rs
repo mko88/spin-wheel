@@ -438,7 +438,7 @@ mod tests {
                         };
                         let mut w = SpinWheel::default();
                         w.set_after_win(after_win, T0);
-                        w.set_win_look(look);
+                        w.set_win_look(look, Duration::ZERO);
                         let back = load(&w.to_json());
                         assert_eq!((back.after_win(), back.win_look()), (after_win, look));
                     }
@@ -688,7 +688,7 @@ mod tests {
             closes_by_itself: true,
             closes_after: CloseDelay::new(7).unwrap(),
         };
-        w.set_win_look(look);
+        w.set_win_look(look, Duration::ZERO);
         let default = WinLook::default();
         let text = w.to_json();
         let change = |from: &str, to: &str| {

@@ -24,7 +24,8 @@ the app shows an error message and closes.
     close it, when you spin again, or by itself after 4 seconds.
 - **Winner stays** (in Settings): **Until dismissed**, or **For a set time**
   of 1 to 10 **Seconds**, after which it closes by itself. That time also
-  replaces the 4 seconds before an automatic removal. A **Keep** or **Remove**
+  replaces the 4 seconds before an automatic removal. A change also applies to
+  the winner on screen, for the full time. A **Keep** or **Remove**
   question always waits for your answer.
 - **Effect** (in Settings): **Confetti**, **Fireworks**, **Light rays**,
   **Lightning** (bolts strike the winner at the pointer), **Random** (one of
@@ -57,8 +58,8 @@ the app shows an error message and closes.
 - **Change an item**: click its name, or the arrow in front of it. The row
   opens and shows everything about the item; one row is open at a time. Changes
   show on the wheel at once.
-  - **Text**: Enter saves, Esc cancels, and leaving the box saves too. An empty
-    text is not accepted.
+  - **Text**: Enter saves, Esc cancels, and leaving the box saves too, but
+    switching to another window does not. An empty text is not accepted.
   - Pick one of the colours, or **More colours…** for any other.
   - **Font** opens the Windows font dialog. The font is used on the wheel, in
     the list and for the winner. If a font is missing, the normal one is used.

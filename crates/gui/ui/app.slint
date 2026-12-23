@@ -691,6 +691,7 @@ export component AppWindow inherits Window {
     // False if the text cannot be used.
     callback save-text(string) -> bool;
     callback restore-text();
+    callback is-active() -> bool;
     callback resized();
     callback swatch-clicked(int);
     callback choose-color();
@@ -1242,7 +1243,10 @@ export component AppWindow inherits Window {
                                             }
                                         }
                                         leave-text => {
-                                            root.commit-text();
+                                            // Not when the window lost the focus.
+                                            if root.is-active() {
+                                                root.commit-text();
+                                            }
                                         }
                                         swatch-clicked(index) => {
                                             root.swatch-clicked(index);

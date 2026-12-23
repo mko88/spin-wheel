@@ -13,6 +13,7 @@ use std::process::ExitCode;
 use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant};
 
+use i_slint_core::window::WindowInner;
 use raw_window_handle::HasWindowHandle;
 use slint::{
     ComponentHandle, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, Timer, TimerMode,
@@ -461,9 +462,26 @@ impl App {
         let delay = delay.max(Duration::from_millis(1));
         self.timer.start(TimerMode::SingleShot, delay, move || {
             if let Some(app) = app.upgrade() {
-                app.act(SpinWheel::update);
+                app.tick();
             }
         });
+    }
+
+    fn tick(self: &Rc<Self>) {
+        // A text being typed goes with its item and comes back with it.
+        let removed = {
+            let wheel = self.wheel.borrow();
+            let winner = wheel.winner_index().and_then(|i| wheel.item_id(i));
+            let due = wheel.next_update(self.now()) == Some(Duration::ZERO);
+            winner.filter(|_| due && wheel.winner_status() == Some(WinnerStatus::Removing))
+        };
+        if removed.is_some()
+            && removed == self.opened.get()
+            && let Some(window) = self.window.upgrade()
+        {
+            window.invoke_commit_text();
+        }
+        self.act(SpinWheel::update);
     }
 }
 
@@ -806,6 +824,11 @@ fn create(
         a.act(|wheel, _| wheel.rename_item(id, &name))
     });
     let a = app.clone();
+    window.on_is_active(move || {
+        let window = a.window.upgrade();
+        window.is_some_and(|w| WindowInner::from_pub(w.window()).active())
+    });
+    let a = app.clone();
     window.on_restore_text(move || {
         a.opened_name.take();
         a.refresh();
@@ -871,7 +894,7 @@ fn create(
                 closes_by_itself,
                 closes_after,
             };
-            a.act(|wheel, _| wheel.set_win_look(look));
+            a.act(|wheel, now| wheel.set_win_look(look, now));
         }
     });
     let a = app.clone();
@@ -969,7 +992,6 @@ mod tests {
     use i_slint_core::items::{
         Clip, ComplexText, ImageItem, ItemVTable, Path as PathItem, SimpleText, TextInput,
     };
-    use i_slint_core::window::WindowInner;
     use slint::platform::{Key, WindowEvent};
     use tempfile::tempdir;
     use vtable::{HasStaticVTable, VRcMapped};
@@ -1009,7 +1031,6 @@ mod tests {
         settle();
     }
 
-    /// Runs `changed` handlers.
     /// Until a row just opened is in view.
     fn show_open_row() {
         for _ in 0..8 {
@@ -1017,6 +1038,7 @@ mod tests {
         }
     }
 
+    /// Runs `changed` handlers.
     fn settle() {
         i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(1));
     }
@@ -1251,10 +1273,13 @@ mod tests {
     #[test]
     fn the_light_image_has_a_limit() {
         let mut wheel = SpinWheel::with_names(["a"]);
-        wheel.set_win_look(WinLook {
-            effect: WinEffect::Fireworks,
-            ..WinLook::default()
-        });
+        wheel.set_win_look(
+            WinLook {
+                effect: WinEffect::Fireworks,
+                ..WinLook::default()
+            },
+            Duration::ZERO,
+        );
         let now = Duration::from_secs(1);
         let size = |width, height, scale| {
             light_image(
@@ -1790,6 +1815,76 @@ mod tests {
     }
 
     #[test]
+    fn another_window_leaves_the_text_being_typed_alone() {
+        let dir = tempdir().unwrap();
+        let (window, app) = open_with(dir.path());
+        let active = |active| {
+            let event = WindowEvent::WindowActiveChanged(active);
+            window.window().dispatch_event(event);
+            settle();
+        };
+        window.invoke_start_edit(1);
+        settle();
+        press(&window, "x");
+        for _ in 0..2 {
+            active(false);
+            assert_eq!(item_names(&app), SAMPLES);
+            assert_eq!(window.get_edit_text(), "x");
+            active(true);
+            assert!(window.get_edit_focused());
+        }
+        press(&window, "y");
+        assert_eq!(window.get_edit_text(), "xy");
+        press(&window, Key::Escape);
+        assert_eq!(item_names(&app), SAMPLES);
+        assert!(!app.wheel.borrow().can_undo());
+
+        window.invoke_start_edit(1);
+        settle();
+        press(&window, "z");
+        active(false);
+        app.close().unwrap();
+        let (_window, app) = open_with(dir.path());
+        assert_eq!(item_names(&app)[1], "z");
+    }
+
+    #[test]
+    fn a_timed_removal_keeps_the_text_being_typed() {
+        for own in [true, false] {
+            let (window, app) = open();
+            window.invoke_win_look_changed(0, 5, 1, 1);
+            win(&app, AfterWin::Remove);
+            let winner = app.wheel.borrow().winner_index().unwrap();
+            let row = if own { winner } else { (winner + 1) % 8 };
+            window.invoke_start_edit(row as i32);
+            settle();
+            press(&window, "x");
+            // Not before it is due.
+            app.tick();
+            assert_eq!(item_names(&app), SAMPLES);
+            assert_eq!(window.get_edit_text(), "x");
+            std::thread::sleep(Duration::from_millis(1000));
+            i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(1000));
+            settle();
+            let mut names = SAMPLES.map(String::from).to_vec();
+            if own {
+                names[winner] = "x".into();
+            }
+            assert_eq!(app.wheel.borrow().items().len(), 7);
+            // Still being typed in another row.
+            assert_eq!(window.get_edit_focused(), !own);
+            assert!(!item_names(&app).contains(&"x".into()));
+            app.act(|wheel, _| wheel.undo());
+            assert_eq!(item_names(&app), names);
+            if own {
+                app.act(|wheel, _| wheel.undo());
+                assert_eq!(item_names(&app), SAMPLES);
+            }
+            assert!(!app.wheel.borrow().can_undo());
+        }
+    }
+
+    #[test]
     fn a_removal_elsewhere_leaves_the_row_alone() {
         let (window, app) = open();
         win(&app, AfterWin::Remove);
@@ -2297,6 +2392,17 @@ mod tests {
         let (window, app) = open();
         let count = || app.wheel.borrow().items().len();
         app.act(|wheel, _| wheel.remove_item(0));
+        // Alone they only work in fullscreen.
+        for key in ["z", "Z"] {
+            press(&window, key);
+            assert_eq!(count(), 7);
+        }
+        app.act(|wheel, _| wheel.undo());
+        for key in ["y", "Y"] {
+            press(&window, key);
+            assert_eq!(count(), 8);
+        }
+        app.act(|wheel, _| wheel.redo());
         let redo: [(&[Key], &str); 2] =
             [(&[Key::Control], "y"), (&[Key::Control, Key::Shift], "Z")];
         for (modifiers, key) in redo {

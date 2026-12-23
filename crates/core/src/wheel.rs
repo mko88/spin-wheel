@@ -820,8 +820,16 @@ impl SpinWheel {
         self.win_look
     }
 
-    /// Used from the next win or preview on.
-    pub fn set_win_look(&mut self, win_look: WinLook) {
+    /// The effect is used from the next win or preview on. A new closing time
+    /// also applies to the winner shown, in full from `now`.
+    pub fn set_win_look(&mut self, win_look: WinLook, now: Duration) {
+        let time = win_look.closing();
+        if time != self.win_look.closing()
+            && let Phase::Finished { since, closing, .. } = &mut self.phase
+        {
+            *closing = time;
+            *since = now;
+        }
         self.win_look = win_look;
     }
 
@@ -1929,7 +1937,7 @@ mod tests {
         for seconds in [1, 4, 10] {
             for mode in [AfterWin::Keep, AfterWin::Remove] {
                 let mut w = wheel(mode);
-                w.set_win_look(closing(seconds));
+                w.set_win_look(closing(seconds), T0);
                 let (_, end) = win(&mut w, T0, 1);
                 let length = Duration::from_secs(seconds.into());
                 assert_eq!(w.next_update(end), Some(length));
@@ -1957,10 +1965,13 @@ mod tests {
     #[test]
     fn fireworks_play_on_after_the_removal() {
         let mut w = wheel(AfterWin::Remove);
-        w.set_win_look(WinLook {
-            effect: WinEffect::Fireworks,
-            ..WinLook::default()
-        });
+        w.set_win_look(
+            WinLook {
+                effect: WinEffect::Fireworks,
+                ..WinLook::default()
+            },
+            T0,
+        );
         let (_, end) = win(&mut w, T0, 1);
         let removed = end + Duration::from_secs(4);
         assert_eq!(w.next_update(end), Some(removed - end));
@@ -1974,9 +1985,54 @@ mod tests {
     }
 
     #[test]
+    fn a_new_closing_time_applies_to_the_winner_shown() {
+        for mode in [AfterWin::Keep, AfterWin::Remove] {
+            let mut w = wheel(mode);
+            let (_, end) = win(&mut w, T0, 1);
+            let left = if mode == AfterWin::Remove { 3 } else { 4 };
+            let mut now = end;
+            for (look, seconds) in [(closing(10), 10), (closing(2), 2), (closing(5), 5)] {
+                now += Duration::from_secs(1);
+                w.set_win_look(look, now);
+                assert_eq!(w.next_update(now), Some(Duration::from_secs(seconds)));
+            }
+            // Other changes leave the time alone.
+            let later = now + Duration::from_secs(2);
+            w.set_win_look(
+                WinLook {
+                    effect: WinEffect::None,
+                    ..closing(5)
+                },
+                later,
+            );
+            assert_eq!(w.next_update(later), Some(Duration::from_secs(3)));
+            // Without a time: until dismissed, or the usual delay of a removal.
+            w.set_win_look(WinLook::default(), later);
+            let due = (mode == AfterWin::Remove).then_some(EFFECT_DURATION);
+            assert_eq!(w.next_update(later), due);
+            w.set_win_look(closing(1), later);
+            let closes = later + Duration::from_secs(1);
+            assert!(!w.update(closes - TICK) && w.big_result(closes - TICK).is_some());
+            assert!(w.update(closes) && w.big_result(closes).is_none());
+            assert_eq!(w.items().len(), left);
+            // A closed winner stays closed.
+            w.set_win_look(closing(3), closes);
+            assert_eq!(w.next_update(closes), None);
+            assert!(w.big_result(closes).is_none());
+        }
+        // For a question, once it no longer asks.
+        let mut w = wheel(AfterWin::Ask);
+        let (_, end) = win(&mut w, T0, 1);
+        w.set_win_look(closing(3), end);
+        assert_eq!(w.next_update(end), None);
+        w.set_after_win(AfterWin::Keep, end);
+        assert_eq!(w.next_update(end), Some(Duration::from_secs(3)));
+    }
+
+    #[test]
     fn a_question_never_closes_by_itself() {
         let mut w = wheel(AfterWin::Ask);
-        w.set_win_look(closing(1));
+        w.set_win_look(closing(1), T0);
         let (_, end) = win(&mut w, T0, 1);
         assert_eq!(w.next_update(end), None);
         let later = end + Duration::from_secs(3600);
@@ -1991,7 +2047,7 @@ mod tests {
     fn a_preview_shows_the_set_time() {
         for (look, seconds) in [(closing(1), 1), (closing(9), 9), (WinLook::default(), 4)] {
             let mut w = wheel(AfterWin::Keep);
-            w.set_win_look(look);
+            w.set_win_look(look, T0);
             assert!(w.preview_win(T0, 1));
             let end = T0 + Duration::from_secs(seconds);
             assert!(w.big_result(end - TICK).is_some() && w.big_result(end).is_none());
@@ -2125,7 +2181,7 @@ mod tests {
             effect: WinEffect::None,
             ..WinLook::default()
         };
-        w.set_win_look(plain);
+        w.set_win_look(plain, T0);
         assert!(w.effect(end).is_some());
         assert!(w.preview_win(end, 1));
         assert!(w.effect(end).is_none());
@@ -2160,10 +2216,13 @@ mod tests {
     #[test]
     fn spins_give_different_effects() {
         let mut w = wheel(AfterWin::Keep);
-        w.set_win_look(WinLook {
-            effect: WinEffect::Random,
-            ..WinLook::default()
-        });
+        w.set_win_look(
+            WinLook {
+                effect: WinEffect::Random,
+                ..WinLook::default()
+            },
+            T0,
+        );
         let stage = crate::effect::Stage {
             aspect: 1.5,
             radius: 0.4,
@@ -2394,11 +2453,14 @@ mod tests {
                         ledger.remove(id, false);
                     }
                     3..=5 => {
-                        w.set_win_look(WinLook {
-                            closes_by_itself: random.bool(),
-                            closes_after: CloseDelay::new(random.u8(1..=10)).unwrap(),
-                            ..WinLook::default()
-                        });
+                        w.set_win_look(
+                            WinLook {
+                                closes_by_itself: random.bool(),
+                                closes_after: CloseDelay::new(random.u8(1..=10)).unwrap(),
+                                ..WinLook::default()
+                            },
+                            now,
+                        );
                         if let Some(length) = w.start_spin(now, random.u64(..)) {
                             ledger.settle();
                             assert_eq!((w.undo(), w.reset()), (None, false));
