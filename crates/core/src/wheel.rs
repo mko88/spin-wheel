@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use crate::celebration::{BigResult, Celebration, WinLook};
+use crate::celebration::{BigResult, Celebration, Preview, WinLook};
 use crate::color::{Color, PALETTE, next_color};
 use crate::effect::Effect;
 use crate::geometry::{Slice, normalize, slices};
@@ -213,7 +213,6 @@ impl SpinWheel {
         };
         self.items[index].color = color;
         self.items[index].color_chosen = true;
-        self.recolor_around(index);
         self.separate_colors();
         true
     }
@@ -596,9 +595,11 @@ impl SpinWheel {
         if !self.can_edit() {
             return false;
         }
-        let item = self.winner().or(self.items.first()).cloned();
-        let item = item.unwrap_or_else(|| Item::new("Winner", PALETTE[0]));
-        self.celebration = Some(Celebration::new(self.win_look, Some(item), now, seed));
+        let preview = Preview {
+            id: self.item_id(0),
+            sample: Item::new("Winner", PALETTE[0]),
+        };
+        self.celebration = Some(Celebration::new(self.win_look, Some(preview), now, seed));
         true
     }
 
@@ -619,9 +620,15 @@ impl SpinWheel {
         if !celebration.shows_big_result(now) {
             return None;
         }
+        let preview = celebration.preview();
+        let stand_in = || {
+            let preview = preview?;
+            let index = preview.id.and_then(|id| self.item_index(id));
+            Some(index.map_or(&preview.sample, |i| &self.items[i]))
+        };
         Some(BigResult {
-            item: celebration.preview().or(self.winner())?,
-            preview: celebration.preview().is_some(),
+            item: self.winner().or_else(stand_in)?,
+            preview: preview.is_some(),
             scale: celebration.scale(now),
         })
     }
@@ -1436,6 +1443,56 @@ mod tests {
         let (_, end) = win(&mut w, end, 2);
         assert!(!w.is_celebrating(end));
         assert_eq!(w.next_celebration_change(end), None);
+    }
+
+    #[test]
+    fn preview_follows_the_item() {
+        for spin in [false, true] {
+            let mut w = wheel(AfterWin::Remove);
+            let mut now = T0;
+            if spin {
+                now = win(&mut w, T0, 1).1;
+            }
+            assert!(w.preview_win(now, 1));
+            let shown = |w: &SpinWheel| w.big_result(now).unwrap().item.clone();
+            let index = w.winner_index().unwrap_or(0);
+            let id = w.item_id(index).unwrap();
+            assert!(w.set_item_color(id, PALETTE[9]));
+            assert!(w.set_item_font(id, Some(font("Arial"))));
+            assert_eq!(shown(&w), w.items()[index]);
+            assert_eq!(shown(&w).color, PALETTE[9]);
+            if spin {
+                let styled = shown(&w);
+                assert!(w.update(now + REMOVAL_DELAY));
+                assert_eq!(shown(&w), styled);
+            }
+        }
+    }
+
+    #[test]
+    fn spins_give_different_effects() {
+        let mut w = wheel(AfterWin::Keep);
+        w.set_win_look(WinLook {
+            effect: WinEffect::Random,
+            ..WinLook::default()
+        });
+        let stage = crate::effect::Stage {
+            aspect: 1.5,
+            center: (0.75, 0.5),
+        };
+        let mut seen = [0; 3];
+        let mut confetti = Vec::new();
+        let mut now = T0;
+        for seed in 0..90 {
+            now = win(&mut w, now, seed).1;
+            let (effect, _) = w.effect(now).unwrap();
+            seen[effect.kind() as usize] += 1;
+            if effect.kind() == crate::effect::EffectKind::Confetti {
+                confetti.push(effect.particles(0, Duration::from_secs(2), stage));
+            }
+        }
+        assert!(seen.iter().all(|n| *n > 10), "{seen:?}");
+        assert!(confetti.windows(2).all(|f| f[0] != f[1]));
     }
 
     #[test]

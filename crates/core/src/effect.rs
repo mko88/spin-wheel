@@ -398,4 +398,78 @@ mod tests {
         assert!(starts.len() > 3);
         assert!(starts.windows(4).all(|w| w[3] - w[0] > 1.0));
     }
+
+    #[test]
+    fn rays_turn_slowly_around_the_centre() {
+        let e = Effect::new(EffectKind::Rays, Amount::Normal, 1);
+        let angles = |ms| -> Vec<f64> {
+            frame(&e, ms)
+                .iter()
+                .map(|p| {
+                    assert_eq!((p.x, p.y), STAGE.center);
+                    match p.shape {
+                        Shape::Ray { angle, .. } => angle,
+                        _ => unreachable!(),
+                    }
+                })
+                .collect()
+        };
+        for (a, b) in angles(1000).iter().zip(angles(2000)) {
+            assert!((10.0..60.0).contains(&(b - a)), "{a} {b}");
+        }
+    }
+
+    #[test]
+    fn confetti_covers_the_width_at_varied_speeds() {
+        for aspect in [0.6, 1.6, 3.0] {
+            let stage = Stage { aspect, ..STAGE };
+            let e = Effect::new(EffectKind::Confetti, Amount::Normal, 2);
+            // At 1.2 s, when most pieces have started and none has left.
+            let pairs: Vec<(Particle, Particle)> = e
+                .motions
+                .iter()
+                .filter_map(|(_, m)| Some((m.at(1.2, stage)?, m.at(1.25, stage)?)))
+                .collect();
+            assert!(pairs.len() > 120);
+            let mut tenths = [false; 10];
+            for (p, _) in &pairs {
+                tenths[(p.x / aspect * 10.0).clamp(0.0, 9.0) as usize] = true;
+            }
+            assert_eq!(tenths, [true; 10], "{aspect}");
+            let speeds = || pairs.iter().map(|(a, b)| (b.y - a.y) / 0.05);
+            let (slowest, fastest) = (
+                speeds().fold(f64::MAX, f64::min),
+                speeds().fold(f64::MIN, f64::max),
+            );
+            assert!(slowest > 0.2 && fastest > slowest * 1.4);
+        }
+    }
+
+    #[test]
+    fn sparks_spread_out_and_sink() {
+        let e = Effect::new(EffectKind::Fireworks, Amount::Subtle, 1);
+        let first = |ms| -> (f64, f64) {
+            let sparks = e.particles(0, Duration::from_millis(ms), STAGE);
+            assert_eq!(sparks.len(), SPARKS);
+            let (low, high) = sparks
+                .iter()
+                .fold((f64::MAX, f64::MIN), |(l, h), p| (l.min(p.x), h.max(p.x)));
+            let y = sparks.iter().map(|p| p.y).sum::<f64>() / SPARKS as f64;
+            (high - low, y)
+        };
+        let ((_, start), (wide, _), (_, end)) = (first(0), first(300), first(1150));
+        assert!(wide > 0.15, "{wide}");
+        assert!(end - start > 0.08, "{start} {end}");
+    }
+
+    #[test]
+    fn bursts_have_different_colours() {
+        let e = Effect::new(EffectKind::Fireworks, Amount::Normal, 1);
+        let used = (0..MAX_LAYERS).filter(|l| e.motions.iter().any(|(m, _)| m == l));
+        assert_eq!(used.count(), 5);
+        let layers = e.layers();
+        for (i, layer) in layers.iter().enumerate() {
+            assert!(layers[..i].iter().all(|l| l.color != layer.color));
+        }
+    }
 }

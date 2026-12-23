@@ -26,13 +26,14 @@ pub fn slice_path(slice: &Slice, radius: f64) -> String {
 }
 
 /// SVG path of all particles, `height` being the stage height. Every contour
-/// runs counterclockwise so that overlaps stay filled.
+/// runs counterclockwise so that overlaps stay filled, and has its closing edge
+/// spelled out: Slint leaves it out when it works out the direction.
 pub fn particle_path(particles: &[Particle], height: f64) -> String {
     let mut path = String::with_capacity(particles.len() * 64);
     let mut contour = |points: &[(f64, f64)]| {
-        for (i, (x, y)) in points.iter().enumerate() {
+        for (i, (x, y)) in points.iter().chain(&points[..1]).enumerate() {
             let command = if i == 0 { 'M' } else { 'L' };
-            let _ = write!(path, "{command} {:.1} {:.1} ", x * height, y * height);
+            let _ = write!(path, "{command} {:.2} {:.2} ", x * height, y * height);
         }
         path.push_str("Z ");
     };
@@ -76,45 +77,97 @@ pub fn particle_path(particles: &[Particle], height: f64) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
+    use spin_wheel_core::{Amount, Effect, EffectKind, Stage};
+
     use super::*;
 
+    /// Slint's FemtoVG renderer fills a contour when this is not negative.
+    fn slint_area(contour: &str) -> f32 {
+        let points: Vec<[f32; 2]> = contour
+            .split('L')
+            .map(|p| {
+                let mut numbers = p.split_whitespace().map(|n| n.parse().unwrap());
+                [numbers.next().unwrap(), numbers.next().unwrap()]
+            })
+            .collect();
+        let edge = |w: &[[f32; 2]]| (w[1][0] - w[0][0]) * (w[1][1] + w[0][1]);
+        points.windows(2).map(edge).sum()
+    }
+
+    fn assert_filled(particles: &[Particle], height: f64) {
+        let path = particle_path(particles, height);
+        let contours: Vec<&str> = path.split_terminator("Z ").collect();
+        assert_eq!(contours.len(), particles.len());
+        for (contour, particle) in contours.iter().zip(particles) {
+            let area = slint_area(contour.trim_start_matches('M'));
+            assert!(area >= 0.0, "{area} {particle:?}");
+        }
+    }
+
     #[test]
-    fn particle_contours_run_counterclockwise() {
-        for shape in [
-            Shape::Rect {
-                width: 0.2,
-                height: 0.1,
-                angle: 200.0,
-            },
-            Shape::Dot { radius: 0.1 },
-            Shape::Ray {
-                length: 1.0,
-                angle: 70.0,
-                spread: 15.0,
-            },
-        ] {
-            let particle = Particle {
-                x: 0.5,
-                y: 0.5,
+    fn particles_are_filled_at_any_angle_and_place() {
+        for i in 0..720 {
+            let angle = f64::from(i) - 360.0;
+            let (width, height) = (0.02, 0.012);
+            let particles = [
+                Shape::Rect {
+                    width,
+                    height,
+                    angle,
+                },
+                Shape::Rect {
+                    width: width * 0.15,
+                    height,
+                    angle,
+                },
+                Shape::Dot { radius: 0.01 },
+                Shape::Ray {
+                    length: 1.0,
+                    angle,
+                    spread: 11.25,
+                },
+            ]
+            .map(|shape| Particle {
+                x: f64::from(i % 17) / 10.0,
+                y: f64::from(i % 11) / 10.0,
                 shape,
-            };
-            let path = particle_path(&[particle], 1000.0);
-            let points: Vec<Vec<f64>> = path
-                .trim_start_matches('M')
-                .trim_end_matches("Z ")
-                .split('L')
-                .map(|p| p.split_whitespace().map(|n| n.parse().unwrap()).collect())
-                .collect();
-            let area: f64 = (0..points.len())
-                .map(|i| {
-                    let (a, b) = (&points[i], &points[(i + 1) % points.len()]);
-                    a[0] * b[1] - b[0] * a[1]
-                })
-                .sum();
-            assert!(area < 0.0, "{shape:?}");
-            assert_eq!(particle_path(&[particle; 3], 1000.0), path.repeat(3));
+            });
+            assert_filled(&particles, 1000.0);
+            let areas = particle_path(&particles, 1000.0);
+            for contour in areas.split_terminator("Z ") {
+                assert!(slint_area(contour.trim_start_matches('M')) > 1.0);
+            }
         }
         assert_eq!(particle_path(&[], 1000.0), "");
+    }
+
+    #[test]
+    fn effect_frames_have_no_holes() {
+        for kind in [
+            EffectKind::Confetti,
+            EffectKind::Fireworks,
+            EffectKind::Rays,
+        ] {
+            let effect = Effect::new(kind, Amount::Lots, 7);
+            let stage = Stage {
+                aspect: 1.7,
+                center: (0.85, 0.45),
+            };
+            for ms in (0..4000).step_by(20) {
+                for layer in 0..effect.layers().len() {
+                    let particles = effect.particles(layer, Duration::from_millis(ms), stage);
+                    let visible: Vec<Particle> = particles
+                        .into_iter()
+                        .filter(|p| !matches!(p.shape, Shape::Dot { radius } if radius < 1e-4))
+                        .collect();
+                    for height in [350.0, 1440.0] {
+                        assert_filled(&visible, height);
+                    }
+                }
+            }
+        }
     }
 
     fn slice(start: f64, sweep: f64) -> Slice {

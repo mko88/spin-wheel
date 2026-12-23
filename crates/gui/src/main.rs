@@ -97,10 +97,12 @@ impl App {
         if self.shown.borrow().as_deref() != Some(wheel.items()) {
             self.shown.replace(Some(wheel.items().to_vec()));
             show_items(&window, &wheel);
+            window.invoke_rows_replaced();
         }
-        show_state(&window, &wheel, self.now());
+        let now = self.now();
+        show_state(&window, &wheel, now);
         self.show_style(&window, &wheel);
-        self.schedule(&wheel);
+        self.schedule(&wheel, now);
     }
 
     /// Closes the style page when its item is gone.
@@ -111,8 +113,8 @@ impl App {
             window.set_styled(item_view(item));
             window.set_styled_by_user(item.color_chosen || item.font.is_some());
             window.set_styled_font(font_label(item.font.as_ref()).into());
-        } else {
-            self.styled.set(None);
+        } else if self.styled.take().is_some() {
+            window.invoke_leave_style();
         }
         window.set_styling(index.is_some());
     }
@@ -142,8 +144,7 @@ impl App {
         Some((window, wheel.items()[index].clone()))
     }
 
-    fn schedule(self: &Rc<Self>, wheel: &SpinWheel) {
-        let now = self.now();
+    fn schedule(self: &Rc<Self>, wheel: &SpinWheel, now: Duration) {
         let next = [wheel.next_update(now), wheel.next_celebration_change(now)];
         let Some(delay) = next.into_iter().flatten().min() else {
             self.timer.stop();
@@ -302,6 +303,11 @@ fn main() -> ExitCode {
 }
 
 fn run() -> Result<(), slint::PlatformError> {
+    let (window, _app) = create()?;
+    window.run()
+}
+
+fn create() -> Result<(AppWindow, Rc<App>), slint::PlatformError> {
     let window = AppWindow::new()?;
     window.set_version(VERSION.into());
 
@@ -461,5 +467,126 @@ fn run() -> Result<(), slint::PlatformError> {
     window.set_win_amount(index_of(&AMOUNTS, look.amount));
     window.set_show_big_result(look.big_result);
     app.refresh();
-    window.run()
+    Ok((window, app))
+}
+
+#[cfg(test)]
+mod tests {
+    use slint::platform::{Key, WindowEvent};
+
+    use super::*;
+
+    fn open() -> (AppWindow, Rc<App>) {
+        thread_local! {
+            static INIT: () = i_slint_backend_testing::init_no_event_loop();
+        }
+        INIT.with(|()| ());
+        let (window, app) = create().unwrap();
+        window.show().unwrap();
+        window
+            .window()
+            .dispatch_event(WindowEvent::WindowActiveChanged(true));
+        (window, app)
+    }
+
+    fn press(window: &AppWindow, key: impl Into<SharedString>) {
+        let text = key.into();
+        let window = window.window();
+        window.dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+        window.dispatch_event(WindowEvent::KeyReleased { text });
+        settle();
+    }
+
+    /// Runs `changed` handlers.
+    fn settle() {
+        i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(1));
+    }
+
+    fn win(app: &Rc<App>, after_win: AfterWin) {
+        app.act(|wheel, now| {
+            wheel.set_after_win(after_win, now);
+            let length = wheel.start_spin(now, 1).unwrap();
+            assert!(wheel.update(now + length));
+        });
+        settle();
+    }
+
+    fn remove_now(app: &Rc<App>) {
+        assert!(app.act(|wheel, now| wheel.update(now + Duration::from_secs(60))));
+        settle();
+    }
+
+    fn assert_space_spins(window: &AppWindow, app: &App) {
+        assert_ne!(app.wheel.borrow().state(), SpinState::Spinning);
+        press(window, " ");
+        assert_eq!(app.wheel.borrow().state(), SpinState::Spinning);
+    }
+
+    /// Presses Tab until `focused` holds.
+    fn tab_to(window: &AppWindow, focused: impl Fn() -> bool) {
+        for _ in 0..60 {
+            if focused() {
+                return;
+            }
+            press(window, Key::Tab);
+        }
+        panic!("not reached");
+    }
+
+    #[test]
+    fn keys_work_after_escape_from_a_big_result_button() {
+        for tabs in 0..4 {
+            let (window, app) = open();
+            win(&app, AfterWin::Ask);
+            for _ in 0..tabs {
+                press(&window, Key::Tab);
+            }
+            assert!(window.get_big_result());
+            press(&window, Key::Escape);
+            assert!(!window.get_big_result());
+            assert_space_spins(&window, &app);
+        }
+    }
+
+    #[test]
+    fn keys_work_after_the_focused_row_is_replaced() {
+        let (window, app) = open();
+        win(&app, AfterWin::Remove);
+        tab_to(&window, || window.get_focused_row() == 2);
+        remove_now(&app);
+        assert_space_spins(&window, &app);
+    }
+
+    #[test]
+    fn keys_work_after_the_style_page_closes_by_itself() {
+        // Swatches, two dialogs and "Use defaults".
+        for target in 0..15 {
+            let (window, app) = open();
+            win(&app, AfterWin::Remove);
+            let winner = app.wheel.borrow().winner_index().unwrap();
+            let id = app.wheel.borrow().item_id(winner);
+            app.style(id, Style::Color(PALETTE[0]));
+            window.invoke_style_item(winner as i32);
+            settle();
+            tab_to(&window, || window.get_focused_swatch() == 0);
+            for _ in 0..target {
+                press(&window, Key::Tab);
+            }
+            assert!(window.get_style_focused(), "{target}");
+            remove_now(&app);
+            assert!(!window.get_styling());
+            assert_space_spins(&window, &app);
+        }
+    }
+
+    #[test]
+    fn automatic_removal_leaves_other_focus_alone() {
+        let (window, app) = open();
+        win(&app, AfterWin::Remove);
+        tab_to(&window, || window.get_name_focused());
+        remove_now(&app);
+        press(&window, "x");
+        press(&window, " ");
+        assert_ne!(app.wheel.borrow().state(), SpinState::Spinning);
+    }
 }

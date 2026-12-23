@@ -214,6 +214,12 @@ component ItemRow {
     in property <bool> enabled;
     callback style();
     callback remove();
+    callback focused(bool);
+
+    private property <bool> has-focus: style-button.has-focus || remove-button.has-focus;
+    changed has-focus => {
+        root.focused(self.has-focus);
+    }
 
     HorizontalLayout {
         padding-left: 4px;
@@ -242,7 +248,7 @@ component ItemRow {
         }
         VerticalLayout {
             alignment: center;
-            Button {
+            style-button := Button {
                 text: "Style";
                 enabled: root.enabled;
                 accessible-label: "Style " + root.item.name;
@@ -253,7 +259,7 @@ component ItemRow {
         }
         VerticalLayout {
             alignment: center;
-            Button {
+            remove-button := Button {
                 text: "×";
                 enabled: root.enabled;
                 accessible-label: "Remove " + root.item.name;
@@ -271,6 +277,7 @@ component Swatch {
     in property <color> ink;
     in property <bool> selected;
     in property <bool> enabled;
+    out property <bool> has-focus: focus.has-focus;
     callback clicked();
 
     height: 32px;
@@ -379,6 +386,11 @@ export component AppWindow inherits Window {
 
     private property <length> row-height: 40px;
     private property <PanelPage> page: PanelPage.items;
+    // -1 for none.
+    out property <int> focused-row: -1;
+    out property <int> focused-swatch: -1;
+    out property <bool> style-focused: root.focused-swatch >= 0 || more-colors.has-focus || font.has-focus || defaults.has-focus;
+    out property <bool> name-focused: name-edit.has-focus;
 
     function change-win-look() {
         root.win-look-changed(root.win-effect, root.win-amount, root.show-big-result);
@@ -386,7 +398,7 @@ export component AppWindow inherits Window {
 
     function start-spin() {
         if root.can-spin {
-            scope.focus();
+            root.focus-main();
             root.spin();
         }
     }
@@ -400,24 +412,44 @@ export component AppWindow inherits Window {
     }
 
     function toggle-full-screen() {
-        scope.focus();
+        root.focus-main();
         root.full-screen = !root.full-screen;
+    }
+
+    // Keys only work while something has the focus.
+    function focus-main() {
+        root.focused-row = -1;
+        scope.focus();
+    }
+
+    // The old rows are gone, also the focused one.
+    public function rows-replaced() {
+        if root.focused-row >= 0 {
+            root.focus-main();
+        }
+    }
+
+    // Call before the style page closes by itself.
+    public function leave-style() {
+        if root.style-focused {
+            root.focus-main();
+        }
     }
 
     // Focus first: the button used may disappear.
     function answer-keep() {
-        scope.focus();
+        root.focus-main();
         root.keep-winner();
     }
 
     function answer-remove() {
-        scope.focus();
+        root.focus-main();
         root.remove-winner();
     }
 
     function start-undo() {
         if root.can-undo {
-            scope.focus();
+            root.focus-main();
             root.undo();
         }
     }
@@ -472,6 +504,9 @@ export component AppWindow inherits Window {
                 return accept;
             }
             if event.text == Key.Escape && root.celebrating {
+                if !root.name-focused {
+                    root.focus-main();
+                }
                 root.dismiss();
                 return accept;
             }
@@ -549,7 +584,7 @@ export component AppWindow inherits Window {
                         root.answer-remove();
                     }
                     dismiss => {
-                        scope.focus();
+                        root.focus-main();
                         root.dismiss();
                     }
                 }
@@ -593,16 +628,29 @@ export component AppWindow inherits Window {
                             }
                             list := ListView {
                                 vertical-stretch: 1;
+                                // Rows scrolled out of view are destroyed.
+                                changed content-y => {
+                                    if root.focused-row >= 0 && ((root.focused-row + 1) * root.row-height + self.content-y <= 0 || root.focused-row * root.row-height + self.content-y >= self.visible-height) {
+                                        root.focus-main();
+                                    }
+                                }
                                 for item[index] in root.items: ItemRow {
                                     height: root.row-height;
                                     item: item;
                                     enabled: root.can-edit;
+                                    focused(yes) => {
+                                        if yes {
+                                            root.focused-row = index;
+                                        } else if root.focused-row == index {
+                                            root.focused-row = -1;
+                                        }
+                                    }
                                     style => {
-                                        scope.focus();
+                                        root.focus-main();
                                         root.style-item(index);
                                     }
                                     remove => {
-                                        scope.focus();
+                                        root.focus-main();
                                         root.remove-item(index);
                                     }
                                 }
@@ -629,30 +677,37 @@ export component AppWindow inherits Window {
                                     ink: root.swatches[self.index].ink;
                                     selected: self.fill == root.styled.fill;
                                     enabled: root.can-edit;
+                                    changed has-focus => {
+                                        if self.has-focus {
+                                            root.focused-swatch = self.index;
+                                        } else if root.focused-swatch == self.index {
+                                            root.focused-swatch = -1;
+                                        }
+                                    }
                                     clicked => {
                                         root.swatch-clicked(self.index);
                                     }
                                 }
                             }
-                            Button {
+                            more-colors := Button {
                                 text: "More colours…";
                                 enabled: root.can-edit;
                                 clicked => {
                                     root.choose-color();
                                 }
                             }
-                            Button {
+                            font := Button {
                                 text: "Font: " + root.styled-font;
                                 enabled: root.can-edit;
                                 clicked => {
                                     root.choose-font();
                                 }
                             }
-                            Button {
+                            defaults := Button {
                                 text: "Use defaults";
                                 enabled: root.can-edit && root.styled-by-user;
                                 clicked => {
-                                    scope.focus();
+                                    root.focus-main();
                                     root.clear-style();
                                 }
                             }
@@ -703,7 +758,7 @@ export component AppWindow inherits Window {
                                 text: "Preview";
                                 enabled: root.can-edit;
                                 clicked => {
-                                    scope.focus();
+                                    root.focus-main();
                                     root.preview();
                                 }
                             }
@@ -724,7 +779,7 @@ export component AppWindow inherits Window {
                             enabled: root.can-reset;
                             accessible-label: "Reset, puts back items removed after a win";
                             clicked => {
-                                scope.focus();
+                                root.focus-main();
                                 root.reset();
                             }
                         }
@@ -735,7 +790,7 @@ export component AppWindow inherits Window {
                             horizontal-stretch: 1;
                             text: root.page == PanelPage.items && !root.styling ? "Settings" : "Items";
                             clicked => {
-                                scope.focus();
+                                root.focus-main();
                                 if root.styling {
                                     root.close-style();
                                 } else {

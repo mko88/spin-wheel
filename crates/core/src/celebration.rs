@@ -49,16 +49,24 @@ pub struct BigResult<'a> {
 }
 
 #[derive(Clone, Debug)]
+pub(crate) struct Preview {
+    /// Item to show while there is no winner.
+    pub id: Option<u64>,
+    /// Shown when there is neither.
+    pub sample: Item,
+}
+
+#[derive(Clone, Debug)]
 pub(crate) struct Celebration {
     big_result: bool,
     effect: Option<Effect>,
-    /// Shown instead of the winner. Closes by itself.
-    preview: Option<Item>,
+    /// Closes by itself.
+    preview: Option<Preview>,
     started: Duration,
 }
 
 impl Celebration {
-    pub fn new(look: WinLook, preview: Option<Item>, now: Duration, seed: u64) -> Self {
+    pub fn new(look: WinLook, preview: Option<Preview>, now: Duration, seed: u64) -> Self {
         let mut rng = Rng::with_seed(seed);
         let kinds = [
             EffectKind::Confetti,
@@ -94,7 +102,7 @@ impl Celebration {
         self.big_result && (self.preview.is_none() || self.elapsed(now) < EFFECT_DURATION)
     }
 
-    pub fn preview(&self) -> Option<&Item> {
+    pub fn preview(&self) -> Option<&Preview> {
         self.preview.as_ref()
     }
 
@@ -141,7 +149,10 @@ mod tests {
             big_result,
             ..WinLook::default()
         };
-        let item = preview.then(|| Item::new("p", Color::rgb(0)));
+        let item = preview.then(|| Preview {
+            id: None,
+            sample: Item::new("p", Color::rgb(0)),
+        });
         Celebration::new(look, item, T0, 1)
     }
 
@@ -207,7 +218,7 @@ mod tests {
 
     #[test]
     fn pop_is_short_and_ends_at_full_size() {
-        assert!(POP_DURATION <= Duration::from_millis(400));
+        assert!((150..=400).contains(&POP_DURATION.as_millis()));
         let c = start(WinEffect::None, true, false);
         assert!((c.scale(T0) - 0.4).abs() < 1e-9);
         assert_eq!(c.scale(T0 + POP_DURATION), 1.0);
