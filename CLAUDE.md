@@ -1,0 +1,86 @@
+# Claude Notes — spin-wheel
+
+A small native Windows "spin the wheel" app in Rust + Slint.
+
+## Project structure
+
+```
+crates/core/   ← `spin-wheel-core`: all behaviour and state. Unit-tested.
+crates/gui/    ← binary `spin-wheel`: thin Slint adapter (ui/app.slint)
+build.sh               ← build/test/lint inside the dev container
+build-container.ps1    ← host wrapper: finds the dev container, runs build.sh
+.devcontainer/         ← toolchain image (Rust, mingw-w64 for windows-gnu)
+```
+
+Angles are degrees, clockwise, from the pointer at 3 o'clock. The winner is
+picked first; the final angle is computed from it.
+
+## Core/UI boundary
+
+The UI must be replaceable without rewriting logic.
+
+- Core owns items and validation, add/remove, whether a spin or edit is
+  allowed, winner selection, spin plan, angle at a given time, spin state and
+  result. `SpinWheel` is its entry point.
+- Core has no Slint, windowing, Windows-only or filesystem dependency, and its
+  API uses plain Rust types only.
+- The caller passes in time (`now`) and randomness (`seed`). Core never reads
+  a clock, sleeps, spawns threads or uses OS randomness.
+- Core must compile for `wasm32-unknown-unknown`; `-Full` checks it.
+- `crates/gui` maps input to core calls and core state to drawing. Path
+  building and fonts live there; slice angles come from core.
+- No trait/plugin layer, FFI or wasm bindings for hypothetical UIs.
+
+## Dev container only
+
+The Windows host has no Rust toolchain and must not get one. Every cargo,
+clippy, rustfmt and test command runs in the dev container (labelled
+`devcontainer.local_folder=C:\Git\rust\spin-wheel`, workspace at
+`/workspaces/spin-wheel`). From Git Bash prefix `docker exec` with
+`MSYS_NO_PATHCONV=1`. Find the container by its label, not by name.
+
+Interim checks: `docker exec <container> bash -c 'cd /workspaces/spin-wheel && cargo …'`.
+The real build always goes through the wrapper:
+
+```
+.\build-container.ps1            # Windows exe → bin\spin-wheel.exe
+.\build-container.ps1 -Test      # + cargo test
+.\build-container.ps1 -Clippy    # + clippy (Linux and Windows targets)
+.\build-container.ps1 -Wasm      # + cargo check of core for wasm32
+.\build-container.ps1 -Full      # fmt check + clippy + wasm check + test + Windows exe
+```
+
+## Never run the app
+
+Never launch the GUI — no `.exe` run, no `cargo run`, no Xvfb, no
+screenshots. Build and hand over; the user runs it and verifies. Static
+checks (fmt, clippy, tests) are fine and should scale to what the diff
+touched. Never loosen a failing check to make it pass.
+
+## Git
+
+- Branch per change: `YYYYMMDD-feature`.
+- Never merge into `main`, create a tag, push or add a remote without the
+  user's explicit OK.
+- `git diff --stat` before each commit.
+
+## Versions
+
+The version is only ever `git describe --tags --always --dirty`, stamped at
+build time (`build.sh` exports `SPIN_WHEEL_VERSION`; `crates/gui/build.rs`
+falls back to running git itself). Never hand-write a version string.
+
+## Code style
+
+- Minimal, terse technical comments. No change-history or reasoning comments.
+- LF line endings everywhere (`.gitattributes`).
+- File writes the app performs are atomic: temp file in the same directory,
+  then rename.
+- Standard Slint widgets for everything except the wheel.
+- Latest stable Rust, crates and base images — check crates.io / Docker Hub,
+  not memory.
+
+## README
+
+The README is a user guide: what the app does and how to use it. No
+implementation rationale, no change history.

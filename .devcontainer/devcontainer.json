@@ -1,0 +1,22 @@
+{
+  "name": "spin-wheel",
+  "build": {
+    "dockerfile": "Dockerfile"
+  },
+  "workspaceFolder": "/workspaces/spin-wheel",
+  "workspaceMount": "source=${localWorkspaceFolder},target=/workspaces/spin-wheel,type=bind",
+  "mounts": [
+    "source=spin-wheel-target,target=/cargo-target,type=volume",
+    "source=spin-wheel-cargo-registry,target=/usr/local/cargo/registry,type=volume"
+  ],
+  "runArgs": ["--name", "spin-wheel-dev"],
+  "postCreateCommand": "bash .devcontainer/setup.sh",
+  "customizations": {
+    "vscode": {
+      "extensions": [
+        "rust-lang.rust-analyzer",
+        "Slint.slint"
+      ]
+    }
+  }
+}
