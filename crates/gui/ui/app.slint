@@ -72,25 +72,28 @@ component AboutDialog inherits PopupWindow {
     }
 }
 
-component UndoButton {
-    in property <bool> can-undo;
+component HistoryButton {
+    in property <string> text;
+    // What it does to the item.
+    in property <string> verb;
     in property <string> name;
-    callback undo();
+    in property <bool> enabled;
+    callback clicked();
 
     HorizontalLayout {
         spacing: 8px;
         Button {
-            text: "Undo";
-            enabled: root.can-undo;
-            accessible-label: root.name == "" ? "Undo" : "Undo, restores " + root.name;
+            text: root.text;
+            enabled: root.enabled;
+            accessible-label: root.name == "" ? root.text : root.text + ", " + root.verb + " " + root.name;
             clicked => {
-                root.undo();
+                root.clicked();
             }
         }
         Text {
-            text: root.name == "" ? "" : "Restores " + root.name;
+            text: root.name == "" ? "" : root.verb + " " + root.name;
             color: Palette.foreground;
-            opacity: root.can-undo ? 0.75 : 0.4;
+            opacity: root.enabled ? 0.75 : 0.4;
             font-size: 13px;
             vertical-alignment: center;
             overflow: elide;
@@ -106,12 +109,15 @@ component ResultBar {
     in property <bool> spinning;
     in property <bool> can-spin;
     in property <ItemView> winner;
-    in property <bool> show-undo;
+    in property <bool> show-history;
     in property <bool> can-undo;
     in property <string> undo-name;
+    in property <bool> can-redo;
+    in property <string> redo-name;
     callback keep();
     callback remove();
     callback undo();
+    callback redo();
 
     height: 64px;
 
@@ -171,13 +177,26 @@ component ResultBar {
                 root.remove();
             }
         }
-        if root.show-undo: UndoButton {
+        if root.show-history: HistoryButton {
             cross-axis-self-alignment: center;
-            max-width: 320px;
-            can-undo: root.can-undo;
+            max-width: 240px;
+            text: "Undo";
+            verb: "restores";
             name: root.undo-name;
-            undo => {
+            enabled: root.can-undo;
+            clicked => {
                 root.undo();
+            }
+        }
+        if root.show-history: HistoryButton {
+            cross-axis-self-alignment: center;
+            max-width: 240px;
+            text: "Redo";
+            verb: "removes";
+            name: root.redo-name;
+            enabled: root.can-redo;
+            clicked => {
+                root.redo();
             }
         }
     }
@@ -340,6 +359,8 @@ export component AppWindow inherits Window {
     in property <bool> can-undo;
     in property <bool> can-reset;
     in property <string> undo-name;
+    in property <bool> can-redo;
+    in property <string> redo-name;
     in property <[string]> after-win-labels;
     in-out property <int> after-win;
     in property <[string]> effect-labels;
@@ -384,6 +405,7 @@ export component AppWindow inherits Window {
     callback keep-winner();
     callback remove-winner();
     callback undo();
+    callback redo();
     callback reset();
 
     private property <length> row-height: 40px;
@@ -460,6 +482,13 @@ export component AppWindow inherits Window {
         }
     }
 
+    function start-redo() {
+        if root.can-redo {
+            root.focus-main();
+            root.redo();
+        }
+    }
+
     title: "Spin Wheel";
     preferred-width: 960px;
     preferred-height: 680px;
@@ -520,9 +549,19 @@ export component AppWindow inherits Window {
                 root.toggle-full-screen();
                 return accept;
             }
-            if event.modifiers.control && !event.modifiers.shift && !event.modifiers.alt && event.text.to-lowercase() == "z" {
-                root.start-undo();
-                return accept;
+            if event.modifiers.control && !event.modifiers.alt && !root.name-focused {
+                if event.text.to-lowercase() == "z" {
+                    if event.modifiers.shift {
+                        root.start-redo();
+                    } else {
+                        root.start-undo();
+                    }
+                    return accept;
+                }
+                if event.text.to-lowercase() == "y" && !event.modifiers.shift {
+                    root.start-redo();
+                    return accept;
+                }
             }
             return reject;
         }
@@ -550,9 +589,11 @@ export component AppWindow inherits Window {
                         spinning: root.spinning;
                         can-spin: root.can-spin;
                         winner: root.winner;
-                        show-undo: root.full-screen;
+                        show-history: root.full-screen;
                         can-undo: root.can-undo;
                         undo-name: root.undo-name;
+                        can-redo: root.can-redo;
+                        redo-name: root.redo-name;
                         keep => {
                             root.answer-keep();
                         }
@@ -561,6 +602,9 @@ export component AppWindow inherits Window {
                         }
                         undo => {
                             root.start-undo();
+                        }
+                        redo => {
+                            root.start-redo();
                         }
                     }
                 }
@@ -775,11 +819,13 @@ export component AppWindow inherits Window {
                     }
                     HorizontalLayout {
                         spacing: 8px;
-                        UndoButton {
+                        HistoryButton {
                             horizontal-stretch: 1;
-                            can-undo: root.can-undo;
+                            text: "Undo";
+                            verb: "restores";
                             name: root.undo-name;
-                            undo => {
+                            enabled: root.can-undo;
+                            clicked => {
                                 root.start-undo();
                             }
                         }
@@ -791,6 +837,15 @@ export component AppWindow inherits Window {
                                 root.focus-main();
                                 root.reset();
                             }
+                        }
+                    }
+                    HistoryButton {
+                        text: "Redo";
+                        verb: "removes";
+                        name: root.redo-name;
+                        enabled: root.can-redo;
+                        clicked => {
+                            root.start-redo();
                         }
                     }
                     HorizontalLayout {

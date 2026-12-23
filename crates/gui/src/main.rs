@@ -235,6 +235,13 @@ fn show_state(window: &AppWindow, wheel: &SpinWheel, now: Duration) {
             .map(|i| i.name.as_str().into())
             .unwrap_or_default(),
     );
+    window.set_can_redo(wheel.can_redo());
+    window.set_redo_name(
+        wheel
+            .redo_item()
+            .map(|i| i.name.as_str().into())
+            .unwrap_or_default(),
+    );
     if let Some(winner) = wheel.winner() {
         window.set_winner(item_view(winner));
     }
@@ -442,6 +449,10 @@ fn create() -> Result<(AppWindow, Rc<App>), slint::PlatformError> {
         a.act(|wheel, _| wheel.undo());
     });
     let a = app.clone();
+    window.on_redo(move || {
+        a.act(|wheel, _| wheel.redo());
+    });
+    let a = app.clone();
     window.on_reset(move || {
         a.act(|wheel, _| wheel.reset());
     });
@@ -601,6 +612,45 @@ mod tests {
             remove_now(&app);
             assert!(!window.get_styling());
             assert_space_spins(&window, &app);
+        }
+    }
+
+    fn press_with(window: &AppWindow, modifiers: &[Key], key: &str) {
+        for m in modifiers {
+            let text = SharedString::from(*m);
+            window
+                .window()
+                .dispatch_event(WindowEvent::KeyPressed { text });
+        }
+        press(window, key);
+        for m in modifiers {
+            let text = SharedString::from(*m);
+            window
+                .window()
+                .dispatch_event(WindowEvent::KeyReleased { text });
+        }
+    }
+
+    #[test]
+    fn undo_and_redo_keys() {
+        let (window, app) = open();
+        let count = || app.wheel.borrow().items().len();
+        app.act(|wheel, _| wheel.remove_item(0));
+        let redo: [(&[Key], &str); 2] =
+            [(&[Key::Control], "y"), (&[Key::Control, Key::Shift], "Z")];
+        for (modifiers, key) in redo {
+            press_with(&window, &[Key::Control], "z");
+            assert_eq!(count(), 8);
+            press_with(&window, modifiers, key);
+            assert_eq!(count(), 7);
+        }
+        tab_to(&window, || window.get_name_focused());
+        press_with(&window, &[Key::Control], "z");
+        assert_eq!(count(), 7);
+        app.act(|wheel, _| wheel.undo());
+        for (modifiers, key) in redo {
+            press_with(&window, modifiers, key);
+            assert_eq!(count(), 8);
         }
     }
 

@@ -21,7 +21,7 @@ The UI must be replaceable without rewriting logic.
 
 - Core owns items and validation, add/remove, whether a spin or edit is
   allowed, winner selection, spin plan, angle at a given time, spin state,
-  result, what happens after a win, undo and reset, item colours and fonts, win
+  result, what happens after a win, undo, redo and reset, item colours and fonts, win
   look, big result and effect particles. `SpinWheel` is its entry point.
 - Core has no Slint, windowing, Windows-only or filesystem dependency, and its
   API uses plain Rust types only.

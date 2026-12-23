@@ -32,6 +32,8 @@ the app shows an error message and closes.
 - **Undo**: brings back the last removed item, or cancels a removal that is
   about to happen. Colour and font come back too. The text next to the button names the item. Press it again
   for earlier removals.
+- **Redo**: removes again what undo brought back. The text next to the button
+  names the item. Removing or adding an item, or a reset, clears it.
 - **Reset**: brings back all items removed after a win. Items removed with
   **×** stay removed, and added items stay.
 - **Fullscreen**: shows only the wheel and the result.
@@ -63,6 +65,7 @@ the app shows an error message and closes.
 |---|---|
 | Space | Spin |
 | Ctrl+Z | Undo the last removal (in the text box: undo typing) |
+| Ctrl+Y, Ctrl+Shift+Z | Redo (in the text box: redo typing) |
 | F11 | Enter or leave fullscreen |
 | Esc | Close the big result and effect; otherwise leave fullscreen |
 
