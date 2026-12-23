@@ -95,9 +95,9 @@ touched. Never loosen a failing check to make it pass.
 
 ## Git
 
-- Branch per change: `YYYYMMDD-feature`.
-- Never merge into `main`, create a tag, push or add a remote without the
-  user's explicit OK.
+- Work directly on `main`. Use a separate branch only when the user asks for one.
+- Push only after the user has tested the version and confirmed. No tags without
+  their OK.
 - `git diff --stat` before each commit.
 
 ## Versions
