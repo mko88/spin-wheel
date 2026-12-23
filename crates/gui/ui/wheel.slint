@@ -11,6 +11,22 @@ export struct ItemView {
     italic: bool,
 }
 
+export struct FittedText {
+    // With line breaks.
+    text: string,
+    // Font size in px.
+    size: float,
+}
+
+export struct LabelView {
+    // With line breaks.
+    text: string,
+    // Font size in px.
+    size: float,
+    // Distance of its end from the centre in px.
+    right: float,
+}
+
 export struct SliceView {
     // SVG path in a 200x200 viewbox centred on the origin.
     path: string,
@@ -18,6 +34,7 @@ export struct SliceView {
     mid: float,
     sweep: float,
     item: ItemView,
+    label: LabelView,
 }
 
 component SliceShape inherits Path {
@@ -30,26 +47,18 @@ component SliceShape inherits Path {
 
 component SliceLabel {
     in property <SliceView> slice;
-    in property <length> radius;
-    in property <length> hub-radius;
 
-    private property <length> arc: root.slice.sweep * 0.0174533 * root.radius;
-    private property <length> size: clamp(root.arc * 0.35, 9px, 20px);
-    // Distance from the centre where the slice is as wide as the text is high.
-    private property <length> inner: max(root.hub-radius + 10px, min(root.radius * 0.7, root.radius * 1.25 * (root.size / root.arc)));
-
-    if root.arc >= 12px: Text {
-        x: root.radius + root.inner;
-        width: root.radius * 0.94 - root.inner;
-        text: root.slice.item.name;
+    if root.slice.label.size > 0: Text {
+        x: root.width / 2 + root.slice.label.right * 1px - self.width;
+        y: (root.height - self.height) / 2;
+        text: root.slice.label.text;
+        accessible-label: root.slice.item.name;
         color: root.slice.item.ink;
-        font-size: root.size;
+        font-size: root.slice.label.size * 1px;
         font-family: root.slice.item.family;
         font-weight: root.slice.item.weight > 0 ? root.slice.item.weight : 600;
         font-italic: root.slice.item.italic;
         horizontal-alignment: right;
-        vertical-alignment: center;
-        overflow: elide;
     }
 }
 
@@ -65,9 +74,9 @@ export component Wheel {
     pure callback frame-slice(int, duration) -> SliceView;
     callback spin();
 
-    private property <length> disc-size: max(0px, min(self.width, self.height) - 48px);
+    out property <length> disc-size: max(0px, min(self.width, self.height) - 48px);
     private property <length> radius: root.disc-size / 2;
-    private property <length> hub-size: max(56px, root.disc-size * 0.18);
+    out property <length> hub-size: max(56px, root.disc-size * 0.18);
     private property <color> frame: Palette.color-scheme == ColorScheme.dark ? #e6e8ee : #2b2f3a;
     private property <color> frame-ink: Palette.color-scheme == ColorScheme.dark ? #1c1e25 : #ffffff;
 
@@ -116,8 +125,6 @@ export component Wheel {
             height: root.disc-size;
             transform-rotation: self.slice.mid * 1deg;
             slice: root.moving ? root.frame-slice(index, animation-tick()) : rest;
-            radius: root.radius;
-            hub-radius: root.hub-size / 2;
         }
         if root.winner-path != "": SliceShape {
             width: root.disc-size;

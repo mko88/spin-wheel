@@ -4014,6 +4014,7 @@ dependencies = [
  "slint-build",
  "spin-wheel-core",
  "tempfile",
+ "unicode-segmentation",
  "vtable",
  "windows 0.101.0",
 ]

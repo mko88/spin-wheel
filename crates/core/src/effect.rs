@@ -4,6 +4,7 @@ use fastrand::Rng;
 
 use crate::color::{Color, PALETTE};
 use crate::fireworks::Fireworks;
+use crate::level::level;
 
 /// Length of every effect.
 pub const EFFECT_DURATION: Duration = Duration::from_secs(4);
@@ -38,33 +39,14 @@ pub enum EffectKind {
     Rays,
 }
 
-/// How much of an effect to show, from 1 to 10.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Amount(u8);
-
-impl Amount {
-    pub const MIN: Self = Self(1);
-    pub const MAX: Self = Self(10);
-
-    /// `None` out of range.
-    pub fn new(level: u8) -> Option<Self> {
-        (Self::MIN.0..=Self::MAX.0)
-            .contains(&level)
-            .then_some(Self(level))
-    }
-
-    pub fn level(self) -> u8 {
-        self.0
-    }
-
-    pub(crate) fn index(self) -> usize {
-        usize::from(self.0 - 1)
-    }
+level! {
+    /// How much of an effect to show, from 1 to 10.
+    Amount, 1..=10, 5
 }
 
-impl Default for Amount {
-    fn default() -> Self {
-        Self(5)
+impl Amount {
+    pub(crate) fn index(self) -> usize {
+        usize::from(self.level() - 1)
     }
 }
 

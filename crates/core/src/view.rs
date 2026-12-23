@@ -15,6 +15,8 @@ pub struct ShownSlice<'a> {
     pub item: &'a Item,
     pub start: f64,
     pub sweep: f64,
+    /// Sweep once nothing moves, 0 if the item has left.
+    pub rest: f64,
     /// Angle for the label: 0 or 360 on a full circle, otherwise the centre
     /// line.
     pub label: f64,
@@ -66,6 +68,7 @@ impl Share {
             item: &self.item,
             start: span.start,
             sweep: span.sweep,
+            rest: self.to.sweep,
             label: span.label,
         }
     }
@@ -255,9 +258,9 @@ fn targets(wheel: &SpinWheel) -> Vec<(u64, &Item, Span)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::EFFECT_DURATION;
     use crate::color::{Color, PALETTE};
-    use crate::wheel::{AfterWin, REMOVAL_DELAY, SpinState};
-    use crate::{EFFECT_DURATION, WinLook};
+    use crate::wheel::{AfterWin, SpinState};
 
     const T0: Duration = Duration::from_secs(9);
     const MS: Duration = Duration::from_millis(1);
@@ -269,6 +272,7 @@ mod tests {
         for (i, s) in slices.iter().enumerate() {
             assert_eq!(view.slice(i, now), Some(*s));
             assert_eq!(view.slice_of(s.id, now), Some(*s));
+            assert!(s.rest >= 0.0);
             assert!((s.start - end).abs() < 1e-6 && s.sweep >= 0.0, "{s:?}");
             end = s.start + s.sweep;
         }
@@ -279,6 +283,7 @@ mod tests {
         assert!(!view.is_moving(now));
         for (i, s) in view.slices(now).iter().enumerate() {
             assert_eq!(view.slice(i, now), Some(*s));
+            assert_eq!(s.rest, s.sweep);
         }
         for s in view.shares.iter().filter(|s| s.leaving) {
             assert_eq!(view.slice_of(s.id, now), None);
@@ -607,31 +612,21 @@ mod tests {
 
     #[test]
     fn automatic_removal_shrinks_the_winner_at_the_pointer() {
-        for big_result in [true, false] {
-            let mut w = SpinWheel::with_names(["a", "b", "c", "d", "e"]);
-            w.set_after_win(AfterWin::Remove, T0);
-            w.set_win_look(WinLook {
-                big_result,
-                ..WinLook::default()
-            });
-            let end = T0 + w.start_spin(T0, 3).unwrap();
-            assert!(w.update(end));
-            let mut view = WheelView::new(&w, end);
-            let id = w.item_id(w.winner_index().unwrap()).unwrap();
-            let delay = if big_result {
-                EFFECT_DURATION
-            } else {
-                REMOVAL_DELAY
-            };
-            assert_eq!(w.next_update(end), Some(delay));
-            let now = end + delay;
-            assert!(w.update(now));
-            assert!(w.big_result(now).is_none());
-            view.sync(&w, now);
-            for ms in 0..400 {
-                assert!(on_pointer(&view, &w, id, now + MS * ms));
-            }
-            assert_at_rest(&view, &w, now + RESIZE_DURATION);
+        let mut w = SpinWheel::with_names(["a", "b", "c", "d", "e"]);
+        w.set_after_win(AfterWin::Remove, T0);
+        let end = T0 + w.start_spin(T0, 3).unwrap();
+        assert!(w.update(end));
+        let mut view = WheelView::new(&w, end);
+        let id = w.item_id(w.winner_index().unwrap()).unwrap();
+        assert_eq!(w.next_update(end), Some(EFFECT_DURATION));
+        let now = end + EFFECT_DURATION;
+        assert!(w.update(now));
+        assert!(w.big_result(now).is_none());
+        view.sync(&w, now);
+        assert_eq!(view.slice_of(id, now).unwrap().rest, 0.0);
+        for ms in 0..400 {
+            assert!(on_pointer(&view, &w, id, now + MS * ms));
         }
+        assert_at_rest(&view, &w, now + RESIZE_DURATION);
     }
 }

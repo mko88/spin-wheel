@@ -18,6 +18,32 @@ impl Font {
     pub const BOLD: u16 = 700;
 }
 
+/// Text size in percent of the automatic one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct TextSize(u8);
+
+impl TextSize {
+    pub const MIN: Self = Self(50);
+    pub const MAX: Self = Self(200);
+    pub const STEP: u8 = 10;
+
+    /// `None` out of range or between steps.
+    pub fn new(percent: u8) -> Option<Self> {
+        let valid = (Self::MIN.0..=Self::MAX.0).contains(&percent);
+        (valid && percent.is_multiple_of(Self::STEP)).then_some(Self(percent))
+    }
+
+    pub fn percent(self) -> u8 {
+        self.0
+    }
+}
+
+impl Default for TextSize {
+    fn default() -> Self {
+        Self(100)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Item {
     pub name: String,
@@ -26,6 +52,7 @@ pub struct Item {
     pub color_chosen: bool,
     /// `None` for the UI's own font.
     pub font: Option<Font>,
+    pub text_size: TextSize,
     pub weight: f64,
     pub enabled: bool,
 }
@@ -38,6 +65,7 @@ impl Item {
             color,
             color_chosen: false,
             font: None,
+            text_size: TextSize::default(),
             weight: 1.0,
             enabled: true,
         }
@@ -78,6 +106,16 @@ pub(crate) fn weighted(weights: &[f64]) -> Vec<Item> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn text_sizes_have_steps_and_limits() {
+        let valid: Vec<u8> = (0..=255)
+            .filter_map(TextSize::new)
+            .map(TextSize::percent)
+            .collect();
+        assert_eq!(valid, (5..=20).map(|n| n * 10).collect::<Vec<u8>>());
+        assert_eq!(TextSize::default().percent(), 100);
+    }
 
     #[test]
     fn effective_weight_rejects_invalid_values() {

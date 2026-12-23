@@ -11,7 +11,7 @@ the app shows an error message and closes.
 
 - **Spin**: click the wheel or press Space. The slice at the pointer on the
   right wins. Its name pops up over the wheel.
-- **Close the big result**: click it, click the wheel or press Esc. This also
+- **Close the winner**: click it, click the wheel or press Esc. This also
   ends the effect. If you were asked to keep or remove the item, closing keeps
   it. You do not have to close it: Space spins again at once.
 - **Settings**: opens the settings in place of the item list; **Items** goes
@@ -20,70 +20,89 @@ the app shows an error message and closes.
   - **Ask**: **Keep** and **Remove** appear with the winner. Spinning again
     without answering keeps the item.
   - **Keep item**: the item stays.
-  - **Remove item**: the item is removed when the big result closes: when you
-    close it, when you spin again, or by itself after 4 seconds. With **Big
-    result** off it is removed after 1.5 seconds.
+  - **Remove item**: the item is removed when the winner closes: when you
+    close it, when you spin again, or by itself after 4 seconds.
+- **Winner stays** (in Settings): **Until dismissed**, or **For a set time**
+  of 1 to 10 **Seconds**, after which it closes by itself. That time also
+  replaces the 4 seconds before an automatic removal. A **Keep** or **Remove**
+  question always waits for your answer.
 - **Effect** (in Settings): **Confetti**, **Fireworks**, **Light rays**,
   **Random** (one of the three each time) or **None**. **Amount** sets how
   much of it you see, from 1 to 10. Effects last 4 seconds.
-- **Big result** (in Settings): turn the pop-up off to see the winner's name,
-  with **Keep** and **Remove**, in a small bar over the bottom of the wheel.
 - **Preview** (in Settings): plays the current effect and pop-up without
   spinning. The result does not change, and the pop-up closes by itself. An
   automatic removal waits until it has closed.
-- **Undo**: brings back the last removed item, or cancels a removal that is
-  about to happen. Colour and font come back too. The text next to the button
-  names the item. Press it again for earlier removals.
-- **Redo**: removes again what undo brought back. The text next to the button
-  names the item. Removing or adding an item, or a reset, clears it. If the
-  winner is about to be removed, it is removed at once.
+- **Undo**: takes back the last removal or changed text, or cancels a removal
+  that is about to happen. A removed item comes back with its colour, font
+  and text size.
+  The line below the buttons says what it will do. Press it again for earlier
+  steps.
+- **Redo**: does again what undo took back. The line below the buttons says
+  what it will do. Removing, adding or changing an item, or a reset, clears it.
+  If the winner is about to be removed, redoing a removal removes it at once.
 - **Reset**: brings back all items removed after a win. Items removed with
   **×** stay removed, and added items stay.
-- **Fullscreen**: shows only the wheel and the result, with **Undo** and
-  **Redo** in the top left corner.
+- **Fullscreen**: shows only the wheel and the winner, without buttons. Press
+  Z to undo, Y to redo, and Esc or F11 to leave.
 - **Add an item**: type a name in the box on the right, then press Enter or
   **Add**.
 - **Remove an item**: press **×** next to it.
-- **Style an item**: press **Style** next to it. Changes show on the wheel at
-  once.
+- **Change an item**: click its name, or the arrow in front of it. The row
+  opens and shows everything about the item; one row is open at a time. Changes
+  show on the wheel at once.
+  - **Text**: Enter saves, Esc cancels, and leaving the box saves too. An empty
+    text is not accepted.
   - Pick one of the colours, or **More colours…** for any other.
   - **Font** opens the Windows font dialog. The font is used on the wheel, in
-    the list and for the result. The size is always chosen for you. If a font
-    is missing, the normal one is used.
-  - **Use defaults** goes back to an automatic colour and the normal font.
+    the list and for the winner. If a font is missing, the normal one is used.
+  - **Text size** makes the text on the wheel and of the winner smaller or
+    larger than the automatic size, from 50% to 200%. A text that has no more
+    room stays as large as fits, so in a thin slice a larger value may change
+    nothing. The list keeps one size.
+  - **Use defaults** goes back to an automatic colour, the normal font and
+    100% text size.
   - Narrow and wide versions of a font, such as Arial Narrow, are shown at
     normal width.
+  - During a spin the row stays open, but nothing in it can be changed.
 - An item with an automatic colour may change colour when others change, so
   that touching slices differ. A colour you picked never changes; two of them
   may match side by side.
 - When items come or go, the slices slide to their new places. You can spin
   without waiting for that.
-- Items cannot be changed, styled, restored or reset while the wheel is spinning.
+- Items cannot be changed, restored or reset while the wheel is spinning.
 - Adding an item, or removing one with **×**, clears the shown result. If the
   winner is about to be removed, it is removed at once.
 - Changing **After a win** also applies to the winner shown, unless you have
-  already answered, closed the big result, undone, redone or reset.
-- Names too long for a slice are shortened with "…". With very many items the
-  wheel shows colours only; the winner's name still appears in the result.
+  already answered, closed the winner, undone, redone or reset.
+- Texts are always shown in full, whatever the font. Long ones continue on more
+  lines and get smaller only when they still do not fit, so a very long text in
+  a thin slice can be tiny. A text that would be smaller than one pixel is left
+  out of its slice; the list and the winner still show it.
+- **Help → Keyboard shortcuts** lists the keys below.
 - **Help → About** shows the version and the Slint licence notice.
 
 | Key | Action |
 |---|---|
 | Space | Spin |
-| Ctrl+Z | Undo the last removal (in the text box: undo typing) |
-| Ctrl+Y, Ctrl+Shift+Z | Redo (in the text box: redo typing) |
+| Ctrl+Z | Undo (in a text box: undo typing) |
+| Ctrl+Y, Ctrl+Shift+Z | Redo (in a text box: redo typing) |
+| Z, Y | Undo, redo in fullscreen |
+| K, R | Keep or remove the winner, when asked |
+| F2 | Change the text of the item whose row has the focus |
 | F11 | Enter or leave fullscreen |
-| Esc | Close the big result and effect; otherwise leave fullscreen |
+| Esc | Cancel a text change; close the winner and effect; otherwise leave fullscreen |
 
 ## What is saved
 
 Changes are saved by themselves within two seconds, and when the app closes:
 
-- the items with their order, colours and fonts
-- **After a win**, **Effect**, **Amount** and **Big result**
+- the items with their order, colours, fonts and text sizes
+- **After a win**, **Winner stays**, **Seconds**, **Effect** and
+  **Amount**
 - removed items, so **Undo** and **Reset** still work the next time
 
-Not saved: what **Redo** would remove, the shown result and the position of the
+Not saved: what **Redo** would do, undoing a changed text (the new text itself
+is saved), the shown result and the position of the
 wheel. Closing the app while an item is about to be removed removes it. Closing
 it with an open question keeps the item, and closing it during a spin changes
 nothing.

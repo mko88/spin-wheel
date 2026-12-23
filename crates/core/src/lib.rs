@@ -23,20 +23,21 @@ mod effect;
 mod fireworks;
 mod geometry;
 mod item;
+mod level;
 mod spin;
 mod view;
 mod wheel;
 
-pub use celebration::{BigResult, POP_DURATION, WinEffect, WinLook};
+pub use celebration::{BigResult, CloseDelay, POP_DURATION, WinEffect, WinLook};
 pub use color::{Color, PALETTE};
 pub use effect::{
     Amount, EFFECT_DURATION, Effect, EffectKind, Layer, MAX_LAYERS, MAX_PARTICLES, Particle, Shape,
     Stage,
 };
 pub use geometry::Slice;
-pub use item::{Font, Item, MAX_WEIGHT, MIN_WEIGHT, is_valid_name};
+pub use item::{Font, Item, MAX_WEIGHT, MIN_WEIGHT, TextSize, is_valid_name};
 pub use spin::SPIN_DURATION;
 pub use view::{RESIZE_DURATION, ShownSlice, WheelView};
 pub use wheel::{
-    AddError, AfterWin, LoadError, Loaded, REMOVAL_DELAY, SpinState, SpinWheel, WinnerStatus,
+    AddError, AfterWin, Change, LoadError, Loaded, SpinState, SpinWheel, WinnerStatus,
 };

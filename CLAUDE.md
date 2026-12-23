@@ -21,13 +21,13 @@ The UI must be replaceable without rewriting logic.
 
 - Core owns items and validation, add/remove, whether a spin or edit is
   allowed, winner selection, spin plan, angle at a given time, spin state,
-  result, what happens after a win, undo, redo and reset, item colours and fonts, win
+  result, what happens after a win, undo, redo and reset, item styles, win
   look, big result and effect particles. `SpinWheel` is its entry point.
 - Core has no Slint, windowing, Windows-only or filesystem dependency, and its
   API uses plain Rust types only.
 - The caller passes in time (`now`) and randomness (`seed`). Core never reads
   a clock, sleeps, spawns threads or uses OS randomness.
-- Timed steps (end of a spin, automatic removal) happen in `update(now)`; the
+- Timed steps (end of a spin, closing winner, automatic removal) happen in `update(now)`; the
   UI calls it when `next_update(now)` has passed.
 - Celebration timing is separate: `next_celebration_change(now)` says when the UI
   must redraw, `is_animating(now)` whether it needs continuous frames. Nothing
@@ -44,6 +44,14 @@ The UI must be replaceable without rewriting logic.
   one that appeared after none was found.
   Tests pass in a temp folder.
 - Core must compile for `wasm32-unknown-unknown`; `-Full` checks it.
+- The list model is changed row by row (`show_rows`), never replaced: the open
+  row keeps its focus, cursor and slider drag. The open row follows the item id.
+- Undo and redo share one history of removals and changed names (`Step`,
+  `Undone`). Only removals are saved.
+- `crates/gui/src/text.rs` fits texts into boxes and slices with widths measured
+  by a hidden Slint text. Measure only from `refresh`, never in a binding: it
+  sets properties. Labels are fitted for the slice at rest and only scaled while
+  slices move. No text is elided.
 - `crates/gui` maps input to core calls and core state to drawing. Path
   building and fonts live there; slice angles come from core.
 - Native dialogs live in `crates/gui/src/dialogs.rs`, on their own thread with

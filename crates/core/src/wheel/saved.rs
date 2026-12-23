@@ -1,10 +1,10 @@
 use serde_json::{Map, Value, json};
 
-use super::{AfterWin, Removal, SpinWheel};
-use crate::celebration::{WinEffect, WinLook};
+use super::{AfterWin, Removal, SpinWheel, Step};
+use crate::celebration::{CloseDelay, WinEffect, WinLook};
 use crate::color::{Color, next_color};
 use crate::effect::Amount;
-use crate::item::{Font, Item, clean_name};
+use crate::item::{Font, Item, TextSize, clean_name};
 
 const VERSION: u64 = 1;
 
@@ -38,12 +38,12 @@ pub struct Loaded {
 
 impl SpinWheel {
     /// The items, settings and removals as JSON. A pending removal counts as
-    /// done, an open question as "keep". Redo, the result and the rotation are
-    /// left out. Equal text means that there is nothing new to save.
+    /// done, an open question as "keep". Changed names, redo, the result and the
+    /// rotation are left out of the history. Equal text means that there is nothing new to save.
     pub fn to_json(&self) -> String {
         let mut wheel = self.clone();
         wheel.finish_removal();
-        let mut removed_ids: Vec<u64> = wheel.removals.iter().map(|r| r.id).collect();
+        let mut removed_ids: Vec<u64> = wheel.removals().map(|r| r.id).collect();
         removed_ids.sort_unstable();
         let place = |id: u64| {
             let before = |ids: &[u64]| ids.partition_point(|i| *i < id);
@@ -51,8 +51,7 @@ impl SpinWheel {
         };
         let items: Vec<Value> = wheel.items.iter().map(item_to_json).collect();
         let removed: Vec<Value> = wheel
-            .removals
-            .iter()
+            .removals()
             .map(|r| {
                 json!({
                     "item": item_to_json(&r.item),
@@ -68,7 +67,8 @@ impl SpinWheel {
                 "after_win": name_of(&AFTER_WIN, wheel.after_win),
                 "effect": name_of(&EFFECTS, look.effect),
                 "amount": look.amount.level(),
-                "big_result": look.big_result,
+                "closes_by_itself": look.closes_by_itself,
+                "closes_after": look.closes_after.level(),
             },
             "wheel": { "items": items, "removed": removed },
         });
@@ -139,8 +139,18 @@ impl SpinWheel {
         let after_win = reader.choice(settings, "after_win", &AFTER_WIN, AfterWin::default());
         let win_look = WinLook {
             effect: reader.choice(settings, "effect", &EFFECTS, default.effect),
-            amount: reader.field(settings, "amount", default.amount, amount),
-            big_result: reader.field(settings, "big_result", default.big_result, Value::as_bool),
+            amount: reader.field(settings, "amount", default.amount, |v| {
+                Amount::new(level(v, Amount::MIN.level(), Amount::MAX.level())?)
+            }),
+            closes_by_itself: reader.field(
+                settings,
+                "closes_by_itself",
+                default.closes_by_itself,
+                Value::as_bool,
+            ),
+            closes_after: reader.field(settings, "closes_after", default.closes_after, |v| {
+                CloseDelay::new(level(v, CloseDelay::MIN.level(), CloseDelay::MAX.level())?)
+            }),
         };
 
         let mut wheel = Self {
@@ -169,7 +179,10 @@ impl SpinWheel {
             }
         }
         removals.sort_by_key(|(order, _)| *order);
-        wheel.removals = removals.into_iter().map(|(_, r)| r).collect();
+        wheel.history = removals
+            .into_iter()
+            .map(|(_, r)| Step::Removal(r))
+            .collect();
         if reader.repaired {
             wheel.separate_colors();
         }
@@ -246,6 +259,9 @@ impl Reader {
             Value::Null => Some(None),
             _ => font(v).map(Some),
         });
+        item.text_size = self.field(object, "text_size", TextSize::default(), |v| {
+            TextSize::new(u8::try_from(v.as_u64()?).ok()?)
+        });
         item.weight = self.field(object, "weight", 1.0, |v| v.as_f64().filter(|w| *w >= 0.0));
         item.enabled = self.field(object, "enabled", true, Value::as_bool);
         Some(item)
@@ -264,16 +280,16 @@ fn item_to_json(item: &Item) -> Value {
             "weight": f.weight,
             "italic": f.italic,
         })),
+        "text_size": item.text_size.percent(),
         "weight": if usable { item.weight } else { 0.0 },
         "enabled": item.enabled,
     })
 }
 
 /// Other whole numbers become the nearest valid one.
-fn amount(value: &Value) -> Option<Amount> {
-    let (least, most) = (Amount::MIN.level(), Amount::MAX.level());
+fn level(value: &Value, least: u8, most: u8) -> Option<u8> {
     let level = value.as_i64()?.clamp(least.into(), most.into());
-    u8::try_from(level).ok().and_then(Amount::new)
+    u8::try_from(level).ok()
 }
 
 fn color(value: &Value) -> Option<Color> {
@@ -303,7 +319,7 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
-    use crate::{EFFECT_DURATION, WinnerStatus};
+    use crate::{Change, EFFECT_DURATION, WinnerStatus};
 
     const T0: Duration = Duration::ZERO;
 
@@ -325,7 +341,7 @@ mod tests {
     }
 
     fn removals(w: &SpinWheel) -> Vec<(Item, bool)> {
-        let each = w.removals.iter();
+        let each = w.removals();
         each.map(|r| (r.item.clone(), r.after_win)).collect()
     }
 
@@ -345,7 +361,7 @@ mod tests {
         w.remove_item(0).unwrap();
         let end = win(&mut w, end + EFFECT_DURATION, 2);
         w.update(end + EFFECT_DURATION);
-        assert_eq!((w.items().len(), w.removals.len()), (2, 4));
+        assert_eq!((w.items().len(), w.removals().count()), (2, 4));
         w
     }
 
@@ -361,6 +377,7 @@ mod tests {
                 weight: 350,
                 italic: true,
             }),
+            text_size: TextSize::MAX,
             weight: 0.1 + 0.2,
             enabled: false,
         });
@@ -370,6 +387,7 @@ mod tests {
                 weight: 1000,
                 italic: false,
             }),
+            text_size: TextSize::MIN,
             weight: 0.0,
             ..Item::new("c", Color::rgb(0xffffff))
         });
@@ -388,11 +406,12 @@ mod tests {
         for (after_win, _) in AFTER_WIN {
             for (effect, _) in EFFECTS {
                 for amount in (1..=10).filter_map(Amount::new) {
-                    for big_result in [true, false] {
+                    for closes_by_itself in [true, false] {
                         let look = WinLook {
                             effect,
                             amount,
-                            big_result,
+                            closes_by_itself,
+                            closes_after: CloseDelay::new(amount.level()).unwrap(),
                         };
                         let mut w = SpinWheel::default();
                         w.set_after_win(after_win, T0);
@@ -491,7 +510,7 @@ mod tests {
             if after_win == AfterWin::Remove {
                 assert_eq!(w.winner_status(), Some(WinnerStatus::Removing));
                 assert_eq!(back.items().len(), 2);
-                assert_eq!(back.undo_item(), w.winner());
+                assert_eq!(back.undo_change(), w.winner().map(Change::Restore));
                 assert!(back.can_reset());
                 w.update(length + EFFECT_DURATION);
                 assert_eq!(w.to_json(), text);
@@ -570,6 +589,14 @@ mod tests {
             r#""font": {"family": "x", "weight": 1001, "italic": false}"#,
             r#""font": {"family": "x"}"#,
             r#""color_chosen": "yes""#,
+            r#""text_size": 40"#,
+            r#""text_size": 210"#,
+            r#""text_size": 356"#,
+            r#""text_size": 105"#,
+            r#""text_size": 99.5"#,
+            r#""text_size": -100"#,
+            r#""text_size": "150""#,
+            r#""text_size": null"#,
         ] {
             let w = repair(&item(&format!(", {field}")));
             assert_eq!(names(&w), ["a", "b"]);
@@ -597,7 +624,8 @@ mod tests {
         let look = WinLook {
             effect: WinEffect::Rays,
             amount: Amount::MAX,
-            big_result: false,
+            closes_by_itself: true,
+            closes_after: CloseDelay::new(7).unwrap(),
         };
         w.set_win_look(look);
         let default = WinLook::default();
@@ -621,14 +649,68 @@ mod tests {
             let text = text.replace(r#""amount": 10"#, &format!(r#""amount": {level}"#));
             assert_eq!(load(&text).win_look(), WinLook { amount, ..look });
         }
-        let big_result = default.big_result;
-        let expected = (kept, WinLook { big_result, ..look });
+        let closes_by_itself = default.closes_by_itself;
         assert_eq!(
-            change(r#""big_result": false"#, r#""big_result": 0"#),
-            expected
+            change(r#""closes_by_itself": true"#, r#""closes_by_itself": 0"#),
+            (
+                kept,
+                WinLook {
+                    closes_by_itself,
+                    ..look
+                }
+            )
         );
+        let closes_after = default.closes_after;
+        assert_eq!(
+            change(r#""closes_after": 7"#, r#""closes_after": "x""#),
+            (
+                kept,
+                WinLook {
+                    closes_after,
+                    ..look
+                }
+            )
+        );
+        for (level, after) in [("0", CloseDelay::MIN), ("60", CloseDelay::MAX)] {
+            let text = text.replace(
+                r#""closes_after": 7"#,
+                &format!(r#""closes_after": {level}"#),
+            );
+            assert_eq!(load(&text).win_look().closes_after, after);
+        }
         assert_eq!(change(r#""remove""#, r#""burn""#), (AfterWin::Ask, look));
         assert_eq!(change(r#""settings""#, r#""x""#), (AfterWin::Ask, default));
+    }
+
+    #[test]
+    fn files_with_the_old_big_result_setting_load() {
+        for big_result in ["true", "false", "3"] {
+            let text = format!(
+                r##"{{"version": 1, "settings": {{"after_win": "keep", "effect": "rays",
+                "amount": 7, "big_result": {big_result}}}, "wheel": {{"items":
+                [{{"name": "a", "color": "#e5484d"}}], "removed": []}}}}"##
+            );
+            let w = load(&text);
+            assert_eq!(names(&w), ["a"]);
+            assert_eq!(w.after_win(), AfterWin::Keep);
+            assert_eq!(
+                (w.win_look().effect, w.win_look().amount.level()),
+                (WinEffect::Rays, 7)
+            );
+            assert!(!w.win_look().closes_by_itself);
+        }
+    }
+
+    #[test]
+    fn changed_names_are_saved_without_their_history() {
+        let mut w = SpinWheel::with_names(["a", "b"]);
+        assert!(w.rename_item(0, "x"));
+        w.remove_item(0).unwrap();
+        assert!(w.rename_item(1, "y"));
+        let mut back = load(&w.to_json());
+        assert_eq!(names(&back), ["y"]);
+        assert_eq!(back.undo().unwrap().name, "x");
+        assert!(!back.can_undo());
     }
 
     #[test]
@@ -676,11 +758,13 @@ mod tests {
     fn many_removals_are_quick() {
         let run = |count: u64| {
             let mut w = SpinWheel::with_names(["a", "b"]);
-            w.removals = (0..count)
-                .map(|i| Removal {
-                    id: 2 + (i * 7) % count,
-                    item: Item::new("x", Color::rgb(0)),
-                    after_win: i % 2 == 0,
+            w.history = (0..count)
+                .map(|i| {
+                    Step::Removal(Removal {
+                        id: 2 + (i * 7) % count,
+                        item: Item::new("x", Color::rgb(0)),
+                        after_win: i % 2 == 0,
+                    })
                 })
                 .collect();
             w.next_id = count + 2;
@@ -750,7 +834,7 @@ mod tests {
                 if let Ok(Loaded { mut wheel, .. }) = SpinWheel::from_json(&changed.to_string()) {
                     loaded += 1;
                     let whole = ["/wheel/items", "/wheel/removed"].contains(&path.as_str());
-                    assert!(whole || wheel.items().len() + wheel.removals.len() >= 5);
+                    assert!(whole || wheel.items().len() + wheel.removals().count() >= 5);
                     load(&wheel.to_json());
                     while wheel.undo().is_some() {}
                     if wheel.can_spin() {

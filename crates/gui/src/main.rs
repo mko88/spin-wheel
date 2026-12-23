@@ -4,8 +4,10 @@ mod dialogs;
 mod path;
 mod startup_error;
 mod store;
+mod text;
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::rc::{Rc, Weak};
@@ -13,13 +15,15 @@ use std::time::{Duration, Instant};
 
 use raw_window_handle::HasWindowHandle;
 use slint::{
-    ComponentHandle, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, Timer, TimerMode,
+    ComponentHandle, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, Timer, TimerMode,
     VecModel,
 };
 use spin_wheel_core::{
-    AfterWin, Amount, Color, Font, Item, PALETTE, ShownSlice, SpinState, SpinWheel, Stage,
-    WheelView, WinEffect, WinLook, WinnerStatus, is_valid_name,
+    AfterWin, Amount, Change, CloseDelay, Color, Font, Item, PALETTE, ShownSlice, SpinState,
+    SpinWheel, Stage, TextSize, WheelView, WinEffect, WinLook, WinnerStatus, is_valid_name,
 };
+
+use text::{Face, Fit, Fitter, SliceFit};
 
 use store::{SaveError, Saver, Settled, Stored};
 
@@ -49,6 +53,11 @@ const AFTER_WIN: [(AfterWin, &str); 3] = [
     (AfterWin::Keep, "Keep item"),
     (AfterWin::Remove, "Remove item"),
 ];
+/// Entries of the "Winner stays" list.
+const CLOSING: [(bool, &str); 2] = [(false, "Until dismissed"), (true, "For a set time")];
+/// Default weights of names on the wheel and of the winner.
+const LABEL_WEIGHT: u16 = 600;
+const WINNER_WEIGHT: u16 = 700;
 /// Names of the `PALETTE` colours.
 const COLOR_NAMES: [&str; PALETTE.len()] = [
     "Red",
@@ -77,12 +86,18 @@ struct App {
     view: RefCell<WheelView>,
     clock: Instant,
     timer: Timer,
-    /// Items currently in the window.
-    shown: RefCell<Option<Vec<Item>>>,
     /// Slices currently in the window.
     slices: RefCell<Vec<SliceView>>,
-    /// Id of the item open for styling.
-    styled: Cell<Option<u64>>,
+    /// Id of the item whose row is open.
+    opened: Cell<Option<u64>>,
+    /// Its name when the text box got it.
+    opened_name: RefCell<String>,
+    rows: Rc<VecModel<ItemView>>,
+    /// Item ids of `rows`.
+    row_ids: RefCell<Vec<u64>>,
+    fitter: Fitter,
+    /// Texts on the wheel by item id.
+    labels: RefCell<HashMap<u64, Label>>,
     /// Id of the item a native dialog is open for.
     dialog: Cell<Option<u64>>,
     /// `None` when changes are not saved.
@@ -95,6 +110,16 @@ struct App {
     /// Text for the file as of the last change.
     text: RefCell<String>,
     window: slint::Weak<AppWindow>,
+}
+
+/// A name fitted into its slice at rest.
+struct Label {
+    name: String,
+    face: Face,
+    text_size: TextSize,
+    sweep: f32,
+    disc: f32,
+    fit: SliceFit,
 }
 
 thread_local! {
@@ -210,6 +235,9 @@ impl App {
 
     /// Saves what is not saved yet and stops saving.
     fn close(&self) -> Result<(), SaveError> {
+        if let Some(window) = self.window.upgrade() {
+            window.invoke_commit_text();
+        }
         self.save();
         let saver = self.saver.take();
         saver.and_then(Saver::finish).unwrap_or(Ok(()))
@@ -223,36 +251,172 @@ impl App {
         let now = self.now();
         self.view.borrow_mut().sync(&wheel, now);
         let view = self.view.borrow().clone();
-        let slices = slice_views(&view, now);
+        self.fit_labels(&window, &view, now);
+        let slices = self.slice_views(&view, now);
         if *self.slices.borrow() != slices {
             self.slices.replace(slices.clone());
             window.set_slices(ModelRc::new(VecModel::from(slices)));
         }
-        if self.shown.borrow().as_deref() != Some(wheel.items()) {
-            self.shown.replace(Some(wheel.items().to_vec()));
-            show_items(&window, &wheel);
-            window.invoke_rows_replaced();
-        }
+        self.show_open_row(&window, &wheel);
+        self.show_rows(&window, &wheel);
         window.set_moving(view.is_moving(now));
         window.set_rest_angle(view.angle(&wheel, now) as f32);
         window.set_winner_path(winner_path(&view, &wheel, now));
         show_state(&window, &wheel, now);
-        self.show_style(&window, &wheel);
+        self.show_texts(&window, &wheel, now);
         self.schedule(&wheel, now);
     }
 
-    /// Closes the style page when its item is gone.
-    fn show_style(&self, window: &AppWindow, wheel: &SpinWheel) {
-        let index = self.styled.get().and_then(|id| wheel.item_index(id));
+    /// Fits the names into the slices as they will be at rest.
+    fn fit_labels(&self, window: &AppWindow, view: &WheelView, now: Duration) {
+        let (disc, hub) = (window.get_wheel_disc(), window.get_wheel_hub());
+        let mut labels = self.labels.borrow_mut();
+        let slices = view.slices(now);
+        labels.retain(|id, _| slices.iter().any(|s| s.id == *id));
+        for slice in slices.iter().filter(|s| s.rest > 0.0) {
+            let (face, sweep) = (face(slice.item, LABEL_WEIGHT), slice.rest as f32);
+            let name = &slice.item.name;
+            let text_size = slice.item.text_size;
+            let same = |l: &Label| {
+                l.name == *name
+                    && l.face == face
+                    && l.text_size == text_size
+                    && (l.sweep, l.disc) == (sweep, disc)
+            };
+            if labels.get(&slice.id).is_some_and(same) {
+                continue;
+            }
+            let (size, radius) = (factor(text_size), disc / 2.0);
+            let fit = self
+                .fitter
+                .fit_slice(name, &face, size, sweep, radius, hub / 2.0);
+            let label = Label {
+                name: name.clone(),
+                face,
+                text_size,
+                sweep,
+                disc,
+                fit,
+            };
+            labels.insert(slice.id, label);
+        }
+    }
+
+    fn slice_views(&self, view: &WheelView, now: Duration) -> Vec<SliceView> {
+        let slices = view.slices(now);
+        slices.iter().map(|s| self.slice_view(s)).collect()
+    }
+
+    fn slice_view(&self, slice: &ShownSlice) -> SliceView {
+        let labels = self.labels.borrow();
+        let label = labels.get(&slice.id).map(|label| {
+            let scale = text::scale_for(slice.sweep as f32, label.sweep);
+            LabelView {
+                text: label.fit.fit.text.as_str().into(),
+                size: label.fit.fit.size * scale,
+                right: label.fit.right,
+            }
+        });
+        SliceView {
+            path: path::slice_path(slice.start, slice.sweep, PATH_RADIUS).into(),
+            mid: slice.label as f32,
+            sweep: slice.sweep as f32,
+            item: item_view(slice.item),
+            label: label.unwrap_or_default(),
+        }
+    }
+
+    /// Texts with a fixed amount of room.
+    fn show_texts(&self, window: &AppWindow, wheel: &SpinWheel, now: Duration) {
+        if let Some(big) = wheel.big_result(now) {
+            let asking = !big.preview && wheel.winner_status() == Some(WinnerStatus::Asking);
+            let (width, height) = (window.get_wheel_width(), window.get_wheel_height());
+            // Without margins, paddings and buttons.
+            let room = (
+                (width - 32.0).min(960.0) - 64.0,
+                height - 64.0 - if asking { 48.0 } else { 0.0 },
+            );
+            let room = (room.0.max(1.0), room.1.max(1.0));
+            let most = (height * 0.2).clamp(36.0, 110.0) * factor(big.item.text_size);
+            let face = face(big.item, WINNER_WEIGHT);
+            let fit = self.fitter.fit_box(&big.item.name, &face, room, most, 24.0);
+            window.set_big_text(fitted(&fit));
+        }
+        let face = |weight| Face {
+            family: String::new(),
+            weight,
+            italic: false,
+        };
+        let width = window.get_panel_room();
+        for (action, change, set) in [
+            (
+                "Undo",
+                wheel.undo_change(),
+                AppWindow::set_undo_text as fn(&_, _),
+            ),
+            ("Redo", wheel.redo_change(), AppWindow::set_redo_text),
+        ] {
+            let text = change.map(|c| format!("{action}: {}", describe(c)));
+            let text = text.unwrap_or_default();
+            let fit = self
+                .fitter
+                .fit_box(&text, &face(400), (width, 34.0), 13.0, 9.0);
+            set(window, fitted(&fit));
+        }
+    }
+
+    /// Closes the open row when its item is gone.
+    fn show_open_row(&self, window: &AppWindow, wheel: &SpinWheel) {
+        let index = self.opened.get().and_then(|id| wheel.item_index(id));
         if let Some(index) = index {
             let item = &wheel.items()[index];
-            window.set_styled(item_view(item));
-            window.set_styled_by_user(item.color_chosen || item.font.is_some());
-            window.set_styled_font(font_label(item.font.as_ref()).into());
-        } else if self.styled.take().is_some() {
-            window.invoke_leave_style();
+            if *self.opened_name.borrow() != item.name {
+                self.opened_name.replace(item.name.clone());
+                window.set_edit_text(item.name.as_str().into());
+            }
+            window.set_open_styled(
+                item.color_chosen || item.font.is_some() || item.text_size != TextSize::default(),
+            );
+            window.set_open_font(font_label(item.font.as_ref()).into());
+            window.set_text_size(item.text_size.percent().into());
+        } else {
+            self.open_row(None);
         }
-        window.set_styling(index.is_some());
+        window.set_open_row(index.map_or(-1, |i| i as i32));
+    }
+
+    fn open_row(&self, id: Option<u64>) {
+        self.opened.set(id);
+        self.opened_name.take();
+    }
+
+    /// Changes only the rows that differ, so the others keep their focus.
+    fn show_rows(&self, window: &AppWindow, wheel: &SpinWheel) {
+        let mut ids = self.row_ids.borrow_mut();
+        let focused = usize::try_from(window.get_focused_row()).ok();
+        let focused = focused.and_then(|row| ids.get(row).copied());
+        for row in (0..ids.len()).rev() {
+            if wheel.item_index(ids[row]).is_none() {
+                ids.remove(row);
+                self.rows.remove(row);
+            }
+        }
+        for (row, item) in wheel.items().iter().enumerate() {
+            let (id, view) = (wheel.item_id(row).unwrap_or_default(), item_view(item));
+            if ids.get(row) != Some(&id) {
+                ids.insert(row, id);
+                self.rows.insert(row, view);
+            } else if self.rows.row_data(row).as_ref() != Some(&view) {
+                self.rows.set_row_data(row, view);
+            }
+        }
+        drop(ids);
+        if let Some(id) = focused {
+            match wheel.item_index(id) {
+                Some(row) => window.set_focused_row(row as i32),
+                None => window.invoke_focus_main(),
+            }
+        }
     }
 
     fn style(self: &Rc<Self>, id: Option<u64>, style: Style) {
@@ -262,15 +426,16 @@ impl App {
         self.act(|wheel, _| match style {
             Style::Color(color) => wheel.set_item_color(id, color),
             Style::Font(font) => wheel.set_item_font(id, Some(font)),
+            Style::TextSize(size) => wheel.set_item_text_size(id, size),
             Style::Default => wheel.clear_item_style(id),
         });
     }
 
-    /// The styled item, unless a native dialog is already open or the wheel
+    /// The item of the open row, unless a native dialog is already open or the wheel
     /// spins.
     fn open_dialog(&self) -> Option<(AppWindow, Item)> {
         let wheel = self.wheel.borrow();
-        let id = self.styled.get()?;
+        let id = self.opened.get()?;
         let index = wheel.item_index(id)?;
         if self.dialog.get().is_some() || !wheel.can_edit() {
             return None;
@@ -303,6 +468,7 @@ impl App {
 enum Style {
     Color(Color),
     Font(Font),
+    TextSize(TextSize),
     Default,
 }
 
@@ -330,6 +496,36 @@ fn font_label(font: Option<&Font>) -> String {
     label
 }
 
+/// What undo or redo would do.
+fn describe(change: Change) -> String {
+    match change {
+        Change::Restore(item) => format!("restore {}", item.name),
+        Change::Remove(item) => format!("remove {}", item.name),
+        Change::Rename { to, .. } => format!("change text to {to}"),
+    }
+}
+
+fn fitted(fit: &Fit) -> FittedText {
+    FittedText {
+        text: fit.text.as_str().into(),
+        size: fit.size,
+    }
+}
+
+fn factor(size: TextSize) -> f32 {
+    f32::from(size.percent()) / 100.0
+}
+
+/// Font of an item, `weight` being the default of the place it is shown.
+fn face(item: &Item, weight: u16) -> Face {
+    let font = item.font.as_ref();
+    Face {
+        family: font.map(|f| f.family.clone()).unwrap_or_default(),
+        weight: font.map_or(weight, |f| f.weight),
+        italic: font.is_some_and(|f| f.italic),
+    }
+}
+
 fn item_view(item: &Item) -> ItemView {
     let font = item.font.as_ref();
     ItemView {
@@ -339,24 +535,6 @@ fn item_view(item: &Item) -> ItemView {
         family: font.map(|f| f.family.as_str().into()).unwrap_or_default(),
         weight: font.map_or(0, |f| f.weight.into()),
         italic: font.is_some_and(|f| f.italic),
-    }
-}
-
-fn show_items(window: &AppWindow, wheel: &SpinWheel) {
-    let items: Vec<ItemView> = wheel.items().iter().map(item_view).collect();
-    window.set_items(ModelRc::new(VecModel::from(items)));
-}
-
-fn slice_views(view: &WheelView, now: Duration) -> Vec<SliceView> {
-    view.slices(now).iter().map(slice_view).collect()
-}
-
-fn slice_view(slice: &ShownSlice) -> SliceView {
-    SliceView {
-        path: path::slice_path(slice.start, slice.sweep, PATH_RADIUS).into(),
-        mid: slice.label as f32,
-        sweep: slice.sweep as f32,
-        item: item_view(slice.item),
     }
 }
 
@@ -375,29 +553,15 @@ fn show_state(window: &AppWindow, wheel: &SpinWheel, now: Duration) {
     window.set_spinning(wheel.state() == SpinState::Spinning);
     window.set_can_undo(wheel.can_undo());
     window.set_can_reset(wheel.can_reset());
-    window.set_undo_name(
-        wheel
-            .undo_item()
-            .map(|i| i.name.as_str().into())
-            .unwrap_or_default(),
-    );
+    window.set_undo_label(wheel.undo_change().map(describe).unwrap_or_default().into());
     window.set_can_redo(wheel.can_redo());
-    window.set_redo_name(
-        wheel
-            .redo_item()
-            .map(|i| i.name.as_str().into())
-            .unwrap_or_default(),
-    );
-    if let Some(winner) = wheel.winner() {
-        window.set_winner(item_view(winner));
-    }
+    window.set_redo_label(wheel.redo_change().map(describe).unwrap_or_default().into());
     let big = wheel.big_result(now);
     if let Some(big) = big {
         window.set_big_item(item_view(big.item));
         window.set_big_preview(big.preview);
     }
     window.set_big_result(big.is_some());
-    window.set_big_win(wheel.is_big_win());
     window.set_celebrating(wheel.is_celebrating(now));
     window.set_effect_colors(ModelRc::new(VecModel::from(effect_colors(wheel, now))));
     window.set_effect_is_light(wheel.effect(now).is_some_and(|(e, _)| e.is_light()));
@@ -501,6 +665,23 @@ fn join_notices(notices: &[String]) -> String {
     shown.join("\n\n").trim().into()
 }
 
+/// Measures with a hidden text of the window. Not for use in bindings.
+fn measure(window: slint::Weak<AppWindow>) -> text::Measure {
+    Box::new(move |text, face| {
+        let Some(window) = window.upgrade() else {
+            return (1.0, 1.0);
+        };
+        window.set_measured(ItemView {
+            name: text.into(),
+            family: face.family.as_str().into(),
+            weight: face.weight.into(),
+            italic: face.italic,
+            ..ItemView::default()
+        });
+        (window.get_measured_width(), window.get_measured_height())
+    })
+}
+
 /// `folder` holds the saved wheel.
 fn create(
     clock: Instant,
@@ -518,9 +699,13 @@ fn create(
         wheel: RefCell::new(wheel),
         clock,
         timer: Timer::default(),
-        shown: RefCell::new(None),
         slices: RefCell::default(),
-        styled: Cell::new(None),
+        opened: Cell::new(None),
+        opened_name: RefCell::default(),
+        rows: Rc::new(VecModel::default()),
+        row_ids: RefCell::default(),
+        fitter: Fitter::new(measure(window.as_weak())),
+        labels: RefCell::default(),
         dialog: Cell::new(None),
         saver: RefCell::new(None),
         save_timer: Timer::default(),
@@ -539,7 +724,7 @@ fn create(
         let slice = usize::try_from(index)
             .ok()
             .and_then(|i| view.slice(i, a.now()));
-        slice.as_ref().map(slice_view).unwrap_or_default()
+        slice.as_ref().map(|s| a.slice_view(s)).unwrap_or_default()
     });
     let a = app.clone();
     window.on_frame_winner_path(move |_| winner_path(&a.view.borrow(), &a.wheel.borrow(), a.now()));
@@ -594,27 +779,50 @@ fn create(
         }
     });
     let a = app.clone();
-    window.on_style_item(move |index| {
+    window.on_open_item(move |index| {
         let id = usize::try_from(index)
             .ok()
             .and_then(|i| a.wheel.borrow().item_id(i));
-        a.styled.set(id);
+        a.open_row(id);
         a.refresh();
     });
     let a = app.clone();
-    window.on_close_style(move || {
-        a.styled.set(None);
+    window.on_save_text(move |name| {
+        let Some(id) = a.opened.get() else {
+            return true;
+        };
+        if *a.opened_name.borrow() == name.as_str() {
+            return true;
+        }
+        if !is_valid_name(&name) || !a.wheel.borrow().can_edit() {
+            return false;
+        }
+        a.opened_name.take();
+        a.act(|wheel, _| wheel.rename_item(id, &name))
+    });
+    let a = app.clone();
+    window.on_restore_text(move || {
+        a.opened_name.take();
         a.refresh();
     });
+    let a = app.clone();
+    window.on_resized(move || a.refresh());
     let a = app.clone();
     window.on_swatch_clicked(move |index| {
         let color = usize::try_from(index).ok().and_then(|i| PALETTE.get(i));
         if let Some(color) = color {
-            a.style(a.styled.get(), Style::Color(*color));
+            a.style(a.opened.get(), Style::Color(*color));
         }
     });
     let a = app.clone();
-    window.on_clear_style(move || a.style(a.styled.get(), Style::Default));
+    window.on_text_size_changed(move |percent| {
+        let size = u8::try_from(percent).ok().and_then(TextSize::new);
+        if let Some(size) = size {
+            a.style(a.opened.get(), Style::TextSize(size));
+        }
+    });
+    let a = app.clone();
+    window.on_clear_style(move || a.style(a.opened.get(), Style::Default));
     let a = app.clone();
     window.on_choose_color(move || {
         if let Some((window, item)) = a.open_dialog() {
@@ -643,13 +851,20 @@ fn create(
         }
     });
     let a = app.clone();
-    window.on_win_look_changed(move |effect, amount, big_result| {
+    window.on_win_look_changed(move |effect, amount, closing, after| {
         let amount = u8::try_from(amount).ok().and_then(Amount::new);
-        if let (Some(effect), Some(amount)) = (entry(&EFFECTS, effect), amount) {
+        let after = u8::try_from(after).ok().and_then(CloseDelay::new);
+        if let (Some(effect), Some(amount), Some(closes_by_itself), Some(closes_after)) = (
+            entry(&EFFECTS, effect),
+            amount,
+            entry(&CLOSING, closing),
+            after,
+        ) {
             let look = WinLook {
                 effect,
                 amount,
-                big_result,
+                closes_by_itself,
+                closes_after,
             };
             a.act(|wheel, _| wheel.set_win_look(look));
         }
@@ -704,7 +919,15 @@ fn create(
     window.set_least_amount(Amount::MIN.level().into());
     window.set_most_amount(Amount::MAX.level().into());
     window.set_win_amount(look.amount.level().into());
-    window.set_show_big_result(look.big_result);
+    window.set_closing_labels(labels(&CLOSING));
+    window.set_closing(index_of(&CLOSING, look.closes_by_itself));
+    window.set_items(app.rows.clone().into());
+    window.set_least_text_size(TextSize::MIN.percent().into());
+    window.set_most_text_size(TextSize::MAX.percent().into());
+    window.set_text_size_step(TextSize::STEP.into());
+    window.set_least_seconds(CloseDelay::MIN.level().into());
+    window.set_most_seconds(CloseDelay::MAX.level().into());
+    window.set_closing_seconds(look.closes_after.level().into());
     app.refresh();
     Ok((window, app))
 }
@@ -720,7 +943,6 @@ mod tests {
         Clip, ComplexText, ImageItem, ItemVTable, Path as PathItem, SimpleText, TextInput,
     };
     use i_slint_core::window::WindowInner;
-    use slint::Model;
     use slint::platform::{Key, WindowEvent};
     use tempfile::tempdir;
     use vtable::{HasStaticVTable, VRcMapped};
@@ -823,8 +1045,8 @@ mod tests {
 
     /// Place of an item in the window.
     fn bounds(item: &ItemRc) -> Bounds {
-        let size = item.geometry().size;
-        let at = item.map_to_window(Default::default());
+        let place = item.geometry();
+        let (at, size) = (item.map_to_window(place.origin), place.size);
         Bounds {
             left: at.x,
             right: at.x + size.width,
@@ -890,7 +1112,7 @@ mod tests {
         for (effect, layers) in [(1, 16), (2, 0), (3, 2)] {
             for preview in [false, true] {
                 let (window, app) = open();
-                window.invoke_win_look_changed(effect, 5, true);
+                window.invoke_win_look_changed(effect, 5, 0, 4);
                 if preview {
                     window.invoke_preview();
                 } else {
@@ -933,7 +1155,7 @@ mod tests {
     fn effects_follow_the_clock_and_fade_out() {
         for effect in [1, 2] {
             let (window, app) = open();
-            window.invoke_win_look_changed(effect, 5, true);
+            window.invoke_win_look_changed(effect, 5, 0, 4);
             let started_ago = |ms| {
                 let ago = Duration::from_millis(ms);
                 assert!(app.act(|wheel, now| wheel.preview_win(now - ago, 1)));
@@ -1005,31 +1227,29 @@ mod tests {
 
     #[test]
     fn the_result_is_only_the_name() {
-        for big in [true, false] {
-            for (mode, buttons) in [
-                (AfterWin::Ask, 1),
-                (AfterWin::Keep, 0),
-                (AfterWin::Remove, 0),
-            ] {
-                let (window, app) = open();
-                window.invoke_win_look_changed(0, 1, big);
-                let size = (window.get_wheel_width(), window.get_wheel_height());
-                win(&app, mode);
-                assert_eq!(window.get_big_result(), big);
-                let name = app.wheel.borrow().winner().unwrap().name.clone();
-                let all = labelled(&window, "Winner");
-                assert_eq!(all.len(), 1, "{big} {mode:?}");
-                assert!(all[0].0.ends_with(&format!(": {name}")));
-                for text in ["Winner", "Preview:", "Click the wheel", "Spinning"] {
-                    assert_eq!(count_text(&window, text), 0, "{text}");
-                }
-                for text in ["Keep", "Remove"] {
-                    assert_eq!(count_text(&window, text), buttons, "{big} {text}");
-                }
-                assert_eq!((window.get_wheel_width(), window.get_wheel_height()), size);
-                press(&window, Key::Escape);
-                assert_eq!(labelled(&window, "Winner").len(), usize::from(!big));
+        for (mode, buttons) in [
+            (AfterWin::Ask, 1),
+            (AfterWin::Keep, 0),
+            (AfterWin::Remove, 0),
+        ] {
+            let (window, app) = open();
+            window.invoke_win_look_changed(0, 1, 0, 4);
+            let size = (window.get_wheel_width(), window.get_wheel_height());
+            win(&app, mode);
+            assert!(window.get_big_result());
+            let name = app.wheel.borrow().winner().unwrap().name.clone();
+            let all = labelled(&window, "Winner");
+            assert_eq!(all.len(), 1, "{mode:?}");
+            assert!(all[0].0.ends_with(&format!(": {name}")));
+            for text in ["Winner", "Preview:", "Click the wheel", "Spinning"] {
+                assert_eq!(count_text(&window, text), 0, "{text}");
             }
+            for text in ["Keep", "Remove"] {
+                assert_eq!(count_text(&window, text), buttons, "{text}");
+            }
+            assert_eq!((window.get_wheel_width(), window.get_wheel_height()), size);
+            press(&window, Key::Escape);
+            assert!(labelled(&window, "Winner").is_empty());
         }
         let (window, app) = open();
         window.invoke_preview();
@@ -1039,94 +1259,768 @@ mod tests {
     }
 
     #[test]
-    fn a_removed_winner_is_announced() {
+    fn a_pending_removal_is_announced() {
         let (window, app) = open();
-        window.invoke_win_look_changed(0, 1, false);
         win(&app, AfterWin::Remove);
         assert_eq!(labelled(&window, "Winner, about to be removed: ").len(), 1);
         remove_now(&app);
-        assert_eq!(labelled(&window, "Winner, removed: ").len(), 1);
+        assert!(labelled(&window, "Winner").is_empty());
     }
 
     #[test]
-    fn the_bar_fits_and_leaves_hub_and_pointer_free() {
-        for (width, height) in [(680.0, 520.0), (960.0, 680.0), (1920.0, 1080.0)] {
-            for name in ["x".to_owned(), "W".repeat(200), "Long words ".repeat(20)] {
-                let (window, app) = open();
-                window
-                    .window()
-                    .set_size(slint::LogicalSize::new(width, height));
-                window.invoke_win_look_changed(0, 1, false);
-                app.act(|wheel, _| {
-                    for _ in SAMPLES {
-                        wheel.remove_item(0);
-                    }
-                    wheel.add_item(&name).unwrap();
-                });
-                settle();
-                win(&app, AfterWin::Ask);
-                let area = Bounds {
-                    left: 20.0,
-                    right: 20.0 + window.get_wheel_width(),
-                    top: 0.0,
-                    bottom: height - 20.0,
+    fn the_winner_closes_after_the_set_time() {
+        let (window, app) = open();
+        window.invoke_win_look_changed(0, 1, 1, 7);
+        let look = app.wheel.borrow().win_look();
+        assert!(look.closes_by_itself);
+        assert_eq!(look.closes_after.level(), 7);
+        win(&app, AfterWin::Keep);
+        let wait = app.wheel.borrow().next_update(app.now()).unwrap();
+        assert!((6.0..=7.0).contains(&wait.as_secs_f64()), "{wait:?}");
+        assert!(app.timer.running());
+        app.act(|wheel, now| wheel.update(now + wait));
+        assert!(!window.get_big_result());
+        assert_eq!(app.wheel.borrow().items().len(), 8);
+    }
+
+    /// Fonts of the test container, wide to narrow.
+    const FONTS: [(&str, u16); 3] = [
+        ("DejaVu Sans Mono", 700),
+        ("DejaVu Serif", 700),
+        ("DejaVu Sans", 400),
+    ];
+
+    /// 256 characters each.
+    fn long_names() -> [String; 4] {
+        [
+            "W".repeat(256),
+            "i".repeat(256),
+            format!("{}end", "Words that need more lines. ".repeat(10))
+                .split_at(256)
+                .0
+                .trim()
+                .into(),
+            "Ünïcödé 名前 "
+                .repeat(26)
+                .split_at(0)
+                .1
+                .chars()
+                .take(256)
+                .collect::<String>()
+                .trim()
+                .into(),
+        ]
+    }
+
+    fn resize(window: &AppWindow, (width, height): (f32, f32)) {
+        let size = slint::LogicalSize::new(width, height);
+        window.window().set_size(size);
+        settle();
+        settle();
+    }
+
+    /// Items with these names in one font.
+    fn open_with_names(names: &[&str], font: (&str, u16)) -> (AppWindow, Rc<App>) {
+        open_with_size(names, font, TextSize::default())
+    }
+
+    fn open_with_size(
+        names: &[&str],
+        (family, weight): (&str, u16),
+        size: TextSize,
+    ) -> (AppWindow, Rc<App>) {
+        let (window, app) = open();
+        app.act(|wheel, _| {
+            *wheel = SpinWheel::with_names(names.iter().copied());
+            for id in 0..names.len() as u64 {
+                let font = Font {
+                    family: family.into(),
+                    weight,
+                    italic: false,
                 };
-                let middle = window.get_wheel_y() + window.get_wheel_height() / 2.0;
-                let disc = window.get_wheel_width().min(window.get_wheel_height()) - 48.0;
-                let hub = middle + (disc * 0.18).max(56.0) / 2.0;
-                let label = labelled(&window, "Winner").remove(0).1;
-                let mut parts = vec![label];
-                for item in visible_texts(&window) {
-                    if ["Keep", "Remove"].contains(&text_of(&item).as_str()) {
-                        parts.push(bounds(&item));
+                assert!(wheel.set_item_font(id, Some(font)));
+                assert!(wheel.set_item_text_size(id, size));
+            }
+        });
+        settle();
+        (window, app)
+    }
+
+    fn letters(text: &str) -> String {
+        text.split_whitespace().collect()
+    }
+
+    const SIZES: [(f32, f32, bool); 3] = [
+        (680.0, 520.0, false),
+        (960.0, 680.0, false),
+        (1920.0, 1080.0, true),
+    ];
+
+    #[test]
+    fn the_winner_shows_long_names_in_full() {
+        for font in FONTS {
+            for name in &long_names() {
+                for ((width, height, full), size) in SIZES
+                    .into_iter()
+                    .flat_map(|s| [(s, TextSize::default()), (s, TextSize::MAX)])
+                {
+                    let (window, app) = open_with_size(&[name], font, size);
+                    if full {
+                        press(&window, Key::F11);
                     }
+                    resize(&window, (width, height));
+                    win(&app, AfterWin::Ask);
+                    // After the scale-in.
+                    std::thread::sleep(Duration::from_millis(300));
+                    app.refresh();
+                    settle();
+                    let texts = visible_texts(&window);
+                    let is_winner = |i: &&ItemRc| {
+                        let label = i.accessible_string_property(AccessibleStringProperty::Label);
+                        label.is_some_and(|l| l.starts_with("Winner: "))
+                    };
+                    let winner = texts.iter().find(is_winner).unwrap();
+                    assert_eq!(letters(&text_of(winner)), letters(name));
+                    let keep = texts.iter().find(|i| text_of(i) == "Keep").unwrap();
+                    let (label, keep) = (bounds(winner), bounds(keep));
+                    let (top, left) = (window.get_wheel_y(), 20.0);
+                    let bottom = top + window.get_wheel_height();
+                    let right = left + window.get_wheel_width();
+                    let at = format!("{font:?} {width} {label:?} {keep:?}");
+                    assert!(label.top > top && label.bottom <= keep.top, "{at}");
+                    assert!(label.left >= left && label.right <= right, "{at}");
+                    assert!(keep.bottom < bottom, "{at}");
+                    // As large as the room allows, not tiny.
+                    let least = if full { 30.0 } else { 11.0 };
+                    assert!(window.get_big_text().size > least, "{at}");
                 }
-                assert_eq!(parts.len(), 3);
-                for part in parts {
-                    assert!(part.top - 10.0 > hub, "{part:?} {hub}");
-                    assert!(
-                        part.bottom <= area.bottom && part.left >= area.left,
-                        "{part:?}"
-                    );
-                    assert!(
-                        part.right <= area.right && part.right > part.left,
-                        "{part:?}"
-                    );
+            }
+        }
+    }
+
+    /// Labels of the slices, with their size before the turn.
+    fn slice_labels(window: &AppWindow) -> Vec<(ItemRc, String)> {
+        let mut found = Vec::new();
+        for item in visible_texts(window) {
+            let parent = item.parent_item(ParentItemTraversalMode::StopAtPopups);
+            let size = parent.map(|p| p.geometry().size).unwrap_or_default();
+            if size.width == window.get_wheel_disc() && size.height == size.width {
+                found.push((item.clone(), text_of(&item).into()));
+            }
+        }
+        found
+    }
+
+    /// Checks each label against its slice and the disc.
+    fn assert_labels_fit(window: &AppWindow, slices: &[SliceView]) {
+        let radius = window.get_wheel_disc() / 2.0;
+        for (item, text) in slice_labels(window) {
+            let slice = slices
+                .iter()
+                .find(|s| letters(&s.item.name) == letters(&text));
+            let slice = slice.unwrap_or_else(|| panic!("{text}"));
+            let place = item.geometry();
+            let inner = place.origin.x - radius;
+            let outer = inner + place.size.width;
+            let half = place.size.height / 2.0;
+            let at = format!("{place:?} {radius} {}", slice.sweep);
+            assert!((place.origin.y + half - radius).abs() < 1.0, "{at}");
+            assert!(inner > window.get_wheel_hub() / 2.0, "{at}");
+            assert!(outer.hypot(half) < radius, "{at}");
+            if slice.sweep < 180.0 {
+                let room = inner * (slice.sweep / 2.0).to_radians().tan();
+                assert!(half <= room, "{room} {at}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_wheel_shows_long_names_in_full() {
+        for font in FONTS {
+            for (width, height, full) in SIZES {
+                for (count, size) in [1, 2, 3, 8, 30]
+                    .into_iter()
+                    .flat_map(|n| [(n, TextSize::default()), (n, TextSize::MAX)])
+                {
+                    let long = long_names();
+                    let names: Vec<String> = (0..count)
+                        .map(|i| match i % 5 {
+                            4 => format!("Short {i}"),
+                            n => format!("{i}{}", long[n]),
+                        })
+                        .collect();
+                    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+                    let (window, app) = open_with_size(&names, font, size);
+                    if full {
+                        press(&window, Key::F11);
+                    }
+                    resize(&window, (width, height));
+                    std::thread::sleep(Duration::from_millis(420));
+                    app.refresh();
+                    settle();
+                    assert!(!window.get_moving());
+                    assert_eq!(slice_labels(&window).len(), count);
+                    let slices: Vec<SliceView> = window.get_slices().iter().collect();
+                    assert_labels_fit(&window, &slices);
                 }
             }
         }
     }
 
     #[test]
-    fn a_big_result_with_a_long_name_fits() {
-        for name in ["W".repeat(300), "Long words ".repeat(40)] {
-            let (window, app) = open();
-            let size = slint::LogicalSize::new(680.0, 520.0);
-            window.window().set_size(size);
-            app.act(|wheel, _| {
-                for _ in SAMPLES {
-                    wheel.remove_item(0);
-                }
-                wheel.add_item(&name).unwrap();
-            });
-            win(&app, AfterWin::Ask);
-            // After the scale-in.
-            std::thread::sleep(Duration::from_millis(350));
-            app.refresh();
+    fn long_names_stay_inside_while_slices_move() {
+        let names = long_names();
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        let (window, app) = open_with_names(&names, FONTS[0]);
+        std::thread::sleep(Duration::from_millis(420));
+        app.refresh();
+        window.invoke_remove_item(1);
+        let mut frames = 0;
+        while window.get_moving() {
             settle();
-            let texts = visible_texts(&window);
-            let keep = texts.iter().find(|i| text_of(i) == "Keep").unwrap();
-            let label = labelled(&window, "Winner").remove(0).1;
-            let top = window.get_wheel_y();
-            let bottom = top + window.get_wheel_height();
-            assert!(
-                label.top > top && label.bottom < bounds(keep).top,
-                "{label:?}"
-            );
-            assert!(bounds(keep).bottom < bottom - 20.0, "{:?}", bounds(keep));
-            // Centred with its buttons, not stretched over the whole area.
-            assert!(label.bottom - label.top < 200.0, "{label:?}");
+            let view = app.view.borrow().clone();
+            let now = app.now();
+            if !view.is_moving(now) {
+                break;
+            }
+            for slice in view.slices(now) {
+                let shown = app.slice_view(&slice);
+                let label = &shown.label;
+                let lines = label.text.lines().count() as f32;
+                let (face, inner) = (face(slice.item, LABEL_WEIGHT), window.get_wheel_hub() / 2.0);
+                let widths = label
+                    .text
+                    .lines()
+                    .map(|l| (measure(window.as_weak()))(l, &face));
+                let (width, line) =
+                    widths.fold((0.0_f32, 0.0_f32), |a, b| (a.0.max(b.0), a.1.max(b.1)));
+                let scale = label.size / text::MEASURED;
+                let start = label.right - width * scale;
+                assert!(start >= inner, "{start}");
+                if shown.sweep < 180.0 {
+                    let room = 2.0 * start * (shown.sweep / 2.0).to_radians().tan();
+                    assert!(
+                        lines * line * scale <= room,
+                        "{} {room}",
+                        lines * line * scale
+                    );
+                }
+            }
+            frames += 1;
+            std::thread::sleep(Duration::from_millis(20));
         }
+        assert!(frames > 5);
+    }
+
+    #[test]
+    fn the_list_shows_long_names_in_full() {
+        for font in FONTS {
+            for name in &long_names() {
+                let (window, _app) = open_with_names(&["Short", name, "Last"], font);
+                resize(&window, (680.0, 2400.0));
+                let texts = visible_texts(&window);
+                let on_wheel = slice_labels(&window);
+                let row = |name: &str| {
+                    let found = texts
+                        .iter()
+                        .find(|i| text_of(i) == name && !on_wheel.iter().any(|(w, _)| w == *i));
+                    bounds(found.unwrap_or_else(|| panic!("{name}")))
+                };
+                let (short, long, last) = (row("Short"), row(name), row("Last"));
+                assert!(long.right <= 660.0 && long.left > 300.0, "{long:?}");
+                assert!(long.bottom - long.top > 40.0, "{long:?}");
+                assert!(short.bottom < long.top && long.bottom < last.top);
+                // Its own buttons are beside it.
+                for (label, before) in [("▸", true), ("×", false)] {
+                    let buttons = texts.iter().filter(|i| text_of(i) == label);
+                    let buttons: Vec<Bounds> = buttons.map(bounds).collect();
+                    assert_eq!(buttons.len(), 3);
+                    let button = &buttons[1];
+                    assert!(short.bottom < button.top && button.bottom < last.top);
+                    let clear = if before {
+                        button.right < long.left
+                    } else {
+                        button.left > long.right
+                    };
+                    assert!(clear, "{label} {button:?} {long:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn undo_texts_fit_the_panel() {
+        for font in FONTS {
+            for name in &long_names() {
+                let (window, app) = open_with_names(&[name, "b"], font);
+                resize(&window, (680.0, 520.0));
+                window.invoke_remove_item(0);
+                settle();
+                let texts = visible_texts(&window);
+                let undo = texts
+                    .iter()
+                    .find(|i| text_of(i).starts_with("Undo:"))
+                    .unwrap();
+                assert_eq!(
+                    letters(&text_of(undo)),
+                    letters(&format!("Undo:restore{name}"))
+                );
+                let place = bounds(undo);
+                assert!(
+                    place.right <= 644.0 && place.bottom - place.top <= 35.0,
+                    "{place:?}"
+                );
+                drop(app);
+            }
+        }
+    }
+
+    fn list_names(app: &App) -> String {
+        item_names(app).join(" ")
+    }
+
+    #[test]
+    fn a_text_is_changed_in_the_list() {
+        let (window, app) = open();
+        let id = app.wheel.borrow().item_id(1);
+        app.style(id, Style::Color(PALETTE[7]));
+        let styled = app.wheel.borrow().items()[1].clone();
+        for key in [Key::Space, Key::Return] {
+            tab_to(&window, || window.get_focused_row() == 1);
+            // The first button of the row.
+            press(&window, key);
+            assert_eq!(window.get_open_row(), 1);
+            press(&window, key);
+            assert_eq!(window.get_open_row(), -1);
+        }
+        press(&window, " ");
+        assert_eq!(window.get_open_row(), 1);
+        assert_eq!(window.get_edit_text(), "Sushi");
+        tab_to(&window, || window.get_edit_focused());
+        assert_eq!(window.get_focused_row(), 1);
+        press_with(&window, &[Key::Control], "a");
+        // Keys do not act.
+        for key in ["k", "r", "z", "y", " ", "x"] {
+            press(&window, key);
+        }
+        assert_eq!(window.get_edit_text(), "krzy x");
+        assert_eq!(app.wheel.borrow().state(), SpinState::Idle);
+        press(&window, Key::Return);
+        assert_eq!(window.get_open_row(), 1);
+        assert!(!window.get_edit_focused());
+        let expected = Item {
+            name: "krzy x".into(),
+            ..styled
+        };
+        assert_eq!(app.wheel.borrow().items()[1], expected);
+        assert_eq!(count_text(&window, "Undo: change text to Sushi"), 1);
+        press_with(&window, &[Key::Control], "z");
+        assert_eq!(item_names(&app)[1], "Sushi");
+        assert_eq!(window.get_edit_text(), "Sushi");
+        assert_eq!(count_text(&window, "Redo: change text to krzy x"), 1);
+        assert_space_spins(&window, &app);
+        // Open, but nothing can be changed.
+        assert_eq!(window.get_open_row(), 1);
+        window.invoke_swatch_clicked(0);
+        assert!(!window.invoke_save_text("x".into()));
+        window.invoke_restore_text();
+        assert_eq!(app.wheel.borrow().items()[1].color, PALETTE[7]);
+        assert_eq!(window.get_edit_text(), "Sushi");
+    }
+
+    #[test]
+    fn a_change_can_be_cancelled_and_never_becomes_blank() {
+        let (window, app) = open();
+        let before = list_names(&app);
+        win(&app, AfterWin::Ask);
+        press(&window, Key::F11);
+        press(&window, Key::F11);
+        window.invoke_start_edit(2);
+        settle();
+        press(&window, "x");
+        press(&window, Key::Escape);
+        // Neither the row nor the winner closes.
+        assert_eq!(
+            (window.get_open_row(), list_names(&app)),
+            (2, before.clone())
+        );
+        assert_eq!(window.get_edit_text(), SAMPLES[2]);
+        assert!(window.get_big_result() && !app.wheel.borrow().can_undo());
+        press(&window, Key::Escape);
+        assert!(!window.get_big_result());
+        assert_eq!(window.get_open_row(), 2);
+
+        window.invoke_start_edit(2);
+        settle();
+        for key in [Key::Backspace, Key::Return] {
+            press(&window, key);
+        }
+        // Refused.
+        assert_eq!(window.get_edit_text(), "");
+        assert!(window.get_edit_focused());
+        assert_eq!(list_names(&app), before);
+        // Leaving it blank keeps the old text.
+        press(&window, Key::Tab);
+        assert_eq!(window.get_edit_text(), SAMPLES[2]);
+        assert_eq!(list_names(&app), before);
+    }
+
+    #[test]
+    fn leaving_the_text_box_saves() {
+        type Leave = fn(&AppWindow);
+        let leave: [(i32, Leave); 7] = [
+            (1, |w| {
+                let middle = w.get_wheel_y() + w.get_wheel_height() / 2.0;
+                click(w, 20.0 + w.get_wheel_width() / 2.0, middle);
+            }),
+            (5, |w| w.invoke_toggle_item(5)),
+            (-1, |w| w.invoke_toggle_item(1)),
+            (5, |w| w.invoke_start_edit(5)),
+            (1, |w| press(w, Key::F11)),
+            (1, |w| press(w, Key::Tab)),
+            (1, |w| {
+                tab_to(w, || w.get_name_focused());
+                press(w, "n");
+                press(w, Key::Return);
+            }),
+        ];
+        for (i, (row, leave)) in leave.iter().enumerate() {
+            let (window, app) = open();
+            window.invoke_start_edit(1);
+            settle();
+            press(&window, "x");
+            leave(&window);
+            settle();
+            assert_eq!(item_names(&app)[1], "x", "{i}");
+            assert_eq!(window.get_open_row(), *row, "{i}");
+            let spinning = app.wheel.borrow().state() == SpinState::Spinning;
+            assert_eq!(spinning, i == 0);
+        }
+    }
+
+    #[test]
+    fn a_text_being_typed_is_saved_when_closing() {
+        let dir = tempdir().unwrap();
+        let (window, app) = open_with(dir.path());
+        window.invoke_start_edit(1);
+        settle();
+        press(&window, "x");
+        app.close().unwrap();
+        let (_window, app) = open_with(dir.path());
+        assert_eq!(item_names(&app)[1], "x");
+    }
+
+    #[test]
+    fn a_removal_elsewhere_leaves_the_row_alone() {
+        let (window, app) = open();
+        win(&app, AfterWin::Remove);
+        let winner = app.wheel.borrow().winner_index().unwrap();
+        let row = if winner == 7 { 6 } else { 7 };
+        window.invoke_start_edit(row);
+        settle();
+        press(&window, "x");
+        press(&window, "z");
+        press(&window, Key::LeftArrow);
+        remove_now(&app);
+        settle();
+        let row = row - i32::from(winner < 7);
+        assert_eq!(
+            (window.get_open_row(), window.get_focused_row()),
+            (row, row)
+        );
+        // The cursor stays.
+        press(&window, "y");
+        press(&window, Key::Return);
+        assert!(item_names(&app).contains(&"xyz".into()));
+
+        // An item that comes back above it.
+        window.invoke_start_edit(row);
+        settle();
+        app.act(|wheel, _| wheel.undo());
+        app.act(|wheel, _| wheel.undo());
+        settle();
+        assert_eq!(item_names(&app), SAMPLES);
+        assert!(window.get_edit_focused());
+        assert_eq!(window.get_open_row(), row + i32::from(winner < 7));
+    }
+
+    #[test]
+    fn keys_work_after_the_open_row_goes() {
+        // Chevron, ×, text, swatches, colours, defaults, font and size.
+        for target in 0..19 {
+            let (window, app) = open();
+            win(&app, AfterWin::Remove);
+            let winner = app.wheel.borrow().winner_index().unwrap();
+            let id = app.wheel.borrow().item_id(winner);
+            app.style(id, Style::Color(PALETTE[0]));
+            window.invoke_toggle_item(winner as i32);
+            settle();
+            tab_to(&window, || window.get_focused_row() == winner as i32);
+            for _ in 0..target {
+                press(&window, Key::Tab);
+            }
+            assert_eq!(window.get_focused_row(), winner as i32, "{target}");
+            assert_eq!(window.get_panel_focused(), target >= 2);
+            assert_eq!(window.get_edit_focused(), target == 2);
+            remove_now(&app);
+            settle();
+            assert_eq!(window.get_open_row(), -1);
+            assert_space_spins(&window, &app);
+        }
+    }
+
+    #[test]
+    fn keys_work_after_another_row_opens() {
+        for target in [0, 2, 3, 15, 17] {
+            let (window, app) = open();
+            window.invoke_toggle_item(1);
+            settle();
+            tab_to(&window, || window.get_focused_row() == 1);
+            for _ in 0..target {
+                press(&window, Key::Tab);
+            }
+            window.invoke_toggle_item(3);
+            settle();
+            assert_eq!(window.get_open_row(), 3);
+            // The chevron keeps the focus.
+            if target > 0 {
+                assert_space_spins(&window, &app);
+            }
+        }
+    }
+
+    #[test]
+    fn a_click_on_the_name_opens_the_row() {
+        let (window, _app) = open();
+        resize(&window, (960.0, 1000.0));
+        let name = |name: &str| {
+            let on_wheel = slice_labels(&window);
+            let texts = visible_texts(&window);
+            let found = texts
+                .iter()
+                .find(|i| text_of(i) == name && !on_wheel.iter().any(|(w, _)| w == *i));
+            bounds(found.unwrap())
+        };
+        for (item, row) in [("Sushi", 1), ("Tacos", 2), ("Pizza", 0), ("Pizza", -1)] {
+            let at = name(item);
+            click(&window, at.left + 5.0, (at.top + at.bottom) / 2.0);
+            settle();
+            assert_eq!(window.get_open_row(), row);
+            settle();
+            let open = usize::from(row >= 0);
+            let all: Vec<_> = visible_texts(&window).iter().map(text_of).collect();
+            assert_eq!(count_text(&window, "Use defaults"), open, "{row} {all:?}");
+            assert_eq!(count_text(&window, "▾"), open, "{row} {all:?}");
+        }
+    }
+
+    #[test]
+    fn switching_rows_keeps_the_open_one_in_view() {
+        for size in [(680.0, 520.0), (960.0, 680.0)] {
+            let (window, _app) = open();
+            resize(&window, size);
+            let (top, bottom) = (window.get_list_top(), window.get_list_bottom());
+            for row in [1, 2, 0, 3, 4, 5, 6, 5, 3, 1] {
+                window.invoke_toggle_item(row);
+                for _ in 0..5 {
+                    settle();
+                }
+                let texts = visible_texts(&window);
+                let find = |text: &str| texts.iter().find(|i| text_of(i) == text).map(bounds);
+                let first = find("▾").unwrap_or_else(|| panic!("{size:?} {row}"));
+                assert!(first.top >= top && first.bottom <= bottom, "{size:?} {row}");
+                // All of it, where there is room.
+                if bottom - top > 330.0 {
+                    let last = find("Text size").unwrap();
+                    assert!(last.bottom <= bottom, "{size:?} {row} {last:?} {bottom}");
+                }
+            }
+            assert!(size.1 < 600.0 || bottom - top > 330.0, "{top} {bottom}");
+        }
+    }
+
+    #[test]
+    fn an_open_row_and_its_controls_scroll_into_view() {
+        let names = long_names();
+        for size in [(680.0, 520.0), (960.0, 680.0)] {
+            for row in [0, 3, 7, 10] {
+                let (window, app) = open();
+                app.act(|wheel, _| {
+                    for name in &names[2..] {
+                        let _ = wheel.add_item(name);
+                    }
+                    let _ = wheel.add_item("Last");
+                });
+                resize(&window, size);
+                window.invoke_start_edit(row);
+                settle();
+                settle();
+                assert!(window.get_edit_focused(), "{size:?} {row}");
+                let place = || {
+                    let boxes = all::<slint::private_unstable_api::re_exports::TextInput>(&window);
+                    let text = window.get_edit_text();
+                    let found = boxes.iter().find(|(_, t)| t.as_pin_ref().text() == text);
+                    bounds(&found.unwrap().0)
+                };
+                let (top, bottom) = (window.get_list_top(), window.get_list_bottom());
+                assert!(bottom - top > 100.0);
+                let inside = |b: &Bounds| b.top >= top - 1.0 && b.bottom <= bottom + 1.0;
+                assert!(
+                    inside(&place()),
+                    "{size:?} {row} {:?} {top} {bottom}",
+                    place()
+                );
+                i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(200));
+                // To the slider, the last control.
+                for _ in 0..15 {
+                    press(&window, Key::Tab);
+                }
+                settle();
+                assert_eq!(window.get_focused_row(), row);
+                let texts = visible_texts(&window);
+                let slider = texts.iter().find(|i| text_of(i) == "Text size").unwrap();
+                assert!(
+                    inside(&bounds(slider)),
+                    "{size:?} {row} {:?}",
+                    bounds(slider)
+                );
+                // Changing something does not scroll away.
+                press(&window, Key::RightArrow);
+                assert!(inside(&bounds(slider)));
+                assert_eq!(
+                    app.wheel.borrow().items()[row as usize].text_size.percent(),
+                    110
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_text_size_drag_goes_on_and_is_saved_once() {
+        let dir = tempdir().unwrap();
+        let (window, app) = open_with(dir.path());
+        window.invoke_toggle_item(1);
+        settle();
+        settle();
+        let texts = visible_texts(&window);
+        let find = |text: &str| bounds(texts.iter().find(|i| text_of(i) == text).unwrap());
+        let (label, value) = (find("Text size"), find("100%"));
+        let (left, right) = (label.right + 20.0, value.left - 20.0);
+        let position = |x: f32| slint::LogicalPosition::new(x, (label.top + label.bottom) / 2.0);
+        let button = slint::platform::PointerEventButton::Left;
+        let send = |event| {
+            window.window().dispatch_event(event);
+            settle();
+        };
+        let at = position(left);
+        send(WindowEvent::PointerMoved { position: at });
+        send(WindowEvent::PointerPressed {
+            position: at,
+            button,
+        });
+        let mut sizes = Vec::new();
+        for step in 0..=10 {
+            let position = position(left + (right - left) * step as f32 / 10.0);
+            send(WindowEvent::PointerMoved { position });
+            sizes.push(app.wheel.borrow().items()[1].text_size.percent());
+        }
+        let at = position(right);
+        send(WindowEvent::PointerReleased {
+            position: at,
+            button,
+        });
+        assert!(
+            sizes.is_sorted() && sizes[0] < 80 && sizes[10] > 170,
+            "{sizes:?}"
+        );
+        sizes.dedup();
+        assert!(sizes.len() > 6);
+        assert_eq!(requests(&app), 0);
+        wait_for_save(&app, || saved(dir.path()).is_some());
+        assert_eq!(requests(&app), 1);
+        assert_eq!(saved(dir.path()).unwrap(), app.wheel.borrow().to_json());
+    }
+
+    #[test]
+    fn labels_follow_the_window_size() {
+        let (window, app) = open();
+        // Each direction alone changes the disc.
+        for size in [(700.0, 900.0), (900.0, 900.0), (900.0, 600.0)] {
+            resize(&window, size);
+            let labels = app.labels.borrow();
+            assert!(labels.values().all(|l| l.disc == window.get_wheel_disc()));
+        }
+    }
+
+    #[test]
+    fn the_text_size_changes_the_wheel_and_the_winner() {
+        let (window, app) = open();
+        resize(&window, (1400.0, 900.0));
+        let size = |index: usize| window.get_slices().row_data(index).unwrap().label.size;
+        let normal = size(1);
+        win(&app, AfterWin::Keep);
+        let winner = app.wheel.borrow().winner_index().unwrap();
+        let big = window.get_big_text().size;
+        window.invoke_toggle_item(winner as i32);
+        settle();
+        tab_to(&window, || window.get_panel_focused());
+        for _ in 0..15 {
+            press(&window, Key::Tab);
+        }
+        press(&window, Key::Home);
+        assert_eq!(window.get_text_size(), 50.0);
+        assert_eq!(count_text(&window, "50%"), 1);
+        assert_eq!(
+            (size(winner), window.get_big_text().size),
+            (normal / 2.0, big / 2.0)
+        );
+        for _ in 0..7 {
+            press(&window, Key::RightArrow);
+        }
+        assert_eq!(window.get_text_size(), 120.0);
+        assert!((size(winner) / normal - 1.2).abs() < 0.001);
+        assert!((window.get_big_text().size / big - 1.2).abs() < 0.001);
+        assert_eq!(size((winner + 1) % 8), normal);
+        window.invoke_text_size_changed(125);
+        window.invoke_text_size_changed(300);
+        assert_eq!(app.wheel.borrow().items()[winner].text_size.percent(), 120);
+        assert!(!app.wheel.borrow().can_undo());
+        assert!(window.get_open_styled());
+        window.invoke_clear_style();
+        assert_eq!((window.get_text_size(), size(winner)), (100.0, normal));
+        assert!(!window.get_open_styled());
+    }
+
+    #[test]
+    fn a_new_name_reaches_the_shown_winner() {
+        let (window, app) = open();
+        win(&app, AfterWin::Ask);
+        let winner = app.wheel.borrow().winner_index().unwrap();
+        window.invoke_start_edit(winner as i32);
+        settle();
+        press(&window, "x");
+        press(&window, Key::Return);
+        assert_eq!(labelled(&window, "Winner")[0].0, "Winner: x");
+        assert_eq!(window.get_big_text().text, "x");
+    }
+
+    #[test]
+    fn a_new_item_is_scrolled_into_view() {
+        let (window, app) = open();
+        for i in 0..40 {
+            window.invoke_add_item(slint::format!("{} {i}", "long ".repeat(i % 3 * 20)));
+        }
+        resize(&window, (680.0, 520.0));
+        tab_to(&window, || window.get_name_focused());
+        press(&window, "q");
+        press(&window, Key::Return);
+        settle();
+        assert_eq!(item_names(&app).last().unwrap(), "q");
+        let on_wheel = slice_labels(&window)
+            .iter()
+            .filter(|(_, t)| t == "q")
+            .count();
+        assert_eq!(count_text(&window, "q"), on_wheel + 1);
     }
 
     #[test]
@@ -1148,15 +2042,82 @@ mod tests {
     }
 
     #[test]
-    fn undo_and_redo_are_reachable_in_fullscreen() {
+    fn fullscreen_shows_only_the_wheel() {
         let (window, app) = open();
         window.invoke_remove_item(0);
+        std::thread::sleep(Duration::from_millis(420));
+        app.refresh();
         press(&window, Key::F11);
-        assert_eq!(count_text(&window, "Undo"), 1);
-        assert_eq!(count_text(&window, "Redo"), 1);
-        assert_eq!(count_text(&window, "Exit fullscreen"), 1);
-        assert_eq!(count_text(&window, "restores Pizza"), 1);
-        assert_eq!(app.wheel.borrow().items().len(), 7);
+        let on_wheel = slice_labels(&window).len();
+        assert_eq!(on_wheel, 7);
+        // And the hub.
+        assert_eq!(visible_texts(&window).len(), on_wheel + 1);
+        let count = || app.wheel.borrow().items().len();
+        for (key, left) in [("z", 8), ("y", 7), ("Z", 8), ("Y", 7)] {
+            press(&window, key);
+            assert_eq!(count(), left, "{key}");
+        }
+        press_with(&window, &[Key::Control], "z");
+        assert_eq!(count(), 8);
+        press_with(&window, &[Key::Alt], "y");
+        assert_eq!(count(), 8);
+        win(&app, AfterWin::Ask);
+        assert_eq!(
+            count_text(&window, "Keep") + count_text(&window, "Remove"),
+            2
+        );
+        press(&window, Key::Escape);
+        press(&window, Key::Escape);
+        assert!(!window.window().is_fullscreen());
+        // Only there.
+        press(&window, "y");
+        assert_eq!(count(), 8);
+    }
+
+    #[test]
+    fn a_question_is_answered_by_key() {
+        for (key, left) in [("k", 8), ("K", 8), ("r", 7), ("R", 7)] {
+            for full in [false, true] {
+                let (window, app) = open();
+                if full {
+                    press(&window, Key::F11);
+                }
+                press(&window, key);
+                win(&app, AfterWin::Ask);
+                press_with(&window, &[Key::Control], key);
+                assert_eq!(
+                    app.wheel.borrow().winner_status(),
+                    Some(WinnerStatus::Asking)
+                );
+                press(&window, key);
+                assert!(!window.get_big_result());
+                assert_eq!(app.wheel.borrow().items().len(), left);
+                assert_space_spins(&window, &app);
+            }
+        }
+        // Not while typing, and not without a question.
+        let (window, app) = open();
+        win(&app, AfterWin::Ask);
+        tab_to(&window, || window.get_name_focused());
+        press(&window, "r");
+        assert!(window.get_big_result());
+        let (window, app) = open();
+        win(&app, AfterWin::Keep);
+        press(&window, "r");
+        assert!(window.get_big_result());
+        assert_eq!(app.wheel.borrow().items().len(), 8);
+    }
+
+    #[test]
+    fn shortcuts_open_from_help() {
+        let (window, app) = open();
+        window.invoke_show_shortcuts();
+        settle();
+        let inner = WindowInner::from_pub(window.window());
+        assert_eq!(inner.active_popups().len(), 1);
+        press(&window, Key::Escape);
+        assert!(inner.active_popups().is_empty());
+        assert_space_spins(&window, &app);
     }
 
     #[test]
@@ -1198,33 +2159,23 @@ mod tests {
     }
 
     #[test]
-    fn keys_work_after_the_focused_row_is_replaced() {
-        let (window, app) = open();
-        win(&app, AfterWin::Remove);
-        tab_to(&window, || window.get_focused_row() == 2);
-        remove_now(&app);
-        assert_space_spins(&window, &app);
-    }
-
-    #[test]
-    fn keys_work_after_the_style_page_closes_by_itself() {
-        // Swatches, two dialogs and "Use defaults".
-        for target in 0..15 {
+    fn a_removal_only_moves_the_focus_of_its_own_row() {
+        for own in [true, false] {
             let (window, app) = open();
             win(&app, AfterWin::Remove);
-            let winner = app.wheel.borrow().winner_index().unwrap();
-            let id = app.wheel.borrow().item_id(winner);
-            app.style(id, Style::Color(PALETTE[0]));
-            window.invoke_style_item(winner as i32);
-            settle();
-            tab_to(&window, || window.get_focused_swatch() == 0);
-            for _ in 0..target {
-                press(&window, Key::Tab);
-            }
-            assert!(window.get_style_focused(), "{target}");
+            let winner = app.wheel.borrow().winner_index().unwrap() as i32;
+            let row = if own { winner } else { (winner + 1) % 8 };
+            tab_to(&window, || window.get_focused_row() == row);
             remove_now(&app);
-            assert!(!window.get_styling());
-            assert_space_spins(&window, &app);
+            settle();
+            if own {
+                assert_space_spins(&window, &app);
+            } else {
+                let row = row - i32::from(row > winner);
+                assert_eq!(window.get_focused_row(), row);
+                press(&window, " ");
+                assert_eq!(window.get_open_row(), row);
+            }
         }
     }
 
@@ -1387,7 +2338,7 @@ mod tests {
         assert!(window.invoke_add_item("New".into()));
         window.invoke_remove_item(0);
         window.invoke_after_win_selected(1);
-        window.invoke_win_look_changed(3, 8, false);
+        window.invoke_win_look_changed(3, 8, 0, 4);
         // The delay has not passed.
         app.close().unwrap();
 
@@ -1396,8 +2347,7 @@ mod tests {
         assert_eq!(item_names(&app)[7], "New");
         assert_eq!(window.get_after_win(), 1);
         assert_eq!((window.get_win_effect(), window.get_win_amount()), (3, 8.0));
-        assert!(!window.get_show_big_result());
-        assert_eq!(window.get_undo_name(), SAMPLES[0]);
+        assert_eq!(window.get_undo_label(), format!("restore {}", SAMPLES[0]));
         window.invoke_undo();
         assert_eq!(item_names(&app)[0], SAMPLES[0]);
         while !item_names(&app).is_empty() {
@@ -1414,7 +2364,7 @@ mod tests {
         let (window, app) = open_with(dir.path());
         for i in 0..5 {
             assert!(window.invoke_add_item(slint::format!("n{i}")));
-            window.invoke_win_look_changed(1, i + 1, true);
+            window.invoke_win_look_changed(1, i + 1, 0, 4);
             i_slint_backend_testing::mock_elapsed_time(SAVE_DELAY / 2);
         }
         assert_eq!(requests(&app), 0);
@@ -1510,59 +2460,30 @@ mod tests {
     }
 
     #[test]
-    fn clicks_on_messages_and_the_bar_do_not_spin() {
-        for message in [true, false] {
-            let dir = tempdir().unwrap();
-            if message {
-                std::fs::write(dir.path().join("wheel.json"), "{").unwrap();
-            }
-            let (window, app) = open_with(dir.path());
-            window
-                .window()
-                .set_size(slint::LogicalSize::new(960.0, 680.0));
-            settle();
-            let start = if message {
-                "Your saved wheel"
-            } else {
-                window.invoke_win_look_changed(0, 1, false);
-                win(&app, AfterWin::Ask);
-                ""
-            };
-            let texts = visible_texts(&window);
-            let over = |i: &&ItemRc| {
-                let label = i.accessible_string_property(AccessibleStringProperty::Label);
-                (message && text_of(i).starts_with(start))
-                    || label.is_some_and(|l| l.starts_with("Winner"))
-            };
-            let at = bounds(texts.iter().find(over).unwrap());
-            let (x, y) = (
-                20.0 + window.get_wheel_width() / 2.0,
-                (at.top + at.bottom) / 2.0,
-            );
-            // On the disc.
-            let middle = window.get_wheel_y() + window.get_wheel_height() / 2.0;
-            let radius = window.get_wheel_width().min(window.get_wheel_height()) / 2.0 - 24.0;
-            let edge = if message {
-                at.bottom - 2.0
-            } else {
-                at.top + 2.0
-            };
-            assert!((edge - middle).abs() < radius, "{at:?} {middle} {radius}");
-            for y in [y, edge] {
-                click(&window, x, y);
-                assert_ne!(app.wheel.borrow().state(), SpinState::Spinning);
-            }
-            if message {
-                window.invoke_close_message();
-            } else {
-                app.act(|wheel, _| wheel.keep_winner());
-                assert_eq!(labelled(&window, "Winner").len(), 1);
-                app.act(|wheel, _| wheel.add_item("x").unwrap());
-            }
-            settle();
-            click(&window, x, edge);
-            assert_eq!(app.wheel.borrow().state(), SpinState::Spinning);
+    fn clicks_on_messages_do_not_spin() {
+        let dir = tempdir().unwrap();
+        std::fs::write(dir.path().join("wheel.json"), "{").unwrap();
+        let (window, app) = open_with(dir.path());
+        resize(&window, (1400.0, 680.0));
+        let texts = visible_texts(&window);
+        let message = texts
+            .iter()
+            .find(|i| text_of(i).starts_with("Your saved wheel"));
+        let at = bounds(message.unwrap());
+        let x = 20.0 + window.get_wheel_width() / 2.0;
+        // On the disc.
+        let middle = window.get_wheel_y() + window.get_wheel_height() / 2.0;
+        let radius = window.get_wheel_disc() / 2.0;
+        let edge = at.bottom - 2.0;
+        assert!((edge - middle).abs() < radius, "{at:?} {middle} {radius}");
+        for y in [(at.top + at.bottom) / 2.0, edge] {
+            click(&window, x, y);
+            assert_ne!(app.wheel.borrow().state(), SpinState::Spinning);
         }
+        window.invoke_close_message();
+        settle();
+        click(&window, x, edge);
+        assert_eq!(app.wheel.borrow().state(), SpinState::Spinning);
     }
 
     #[test]

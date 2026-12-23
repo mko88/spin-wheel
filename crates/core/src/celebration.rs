@@ -4,6 +4,7 @@ use fastrand::Rng;
 
 use crate::effect::{Amount, EFFECT_DURATION, Effect, EffectKind};
 use crate::item::Item;
+use crate::level::level;
 
 /// Length of the big result's scale-in.
 pub const POP_DURATION: Duration = Duration::from_millis(280);
@@ -20,22 +21,27 @@ pub enum WinEffect {
     Random,
 }
 
+level! {
+    /// Seconds until the big result closes by itself, from 1 to 10.
+    CloseDelay, 1..=10, 4
+}
+
 /// How a win is shown.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct WinLook {
     pub effect: WinEffect,
     pub amount: Amount,
-    /// Show the winner large over the wheel.
-    pub big_result: bool,
+    /// Close the big result after `closes_after`, unless a question is open.
+    /// Otherwise it stays until it is dismissed.
+    pub closes_by_itself: bool,
+    pub closes_after: CloseDelay,
 }
 
-impl Default for WinLook {
-    fn default() -> Self {
-        Self {
-            effect: WinEffect::default(),
-            amount: Amount::default(),
-            big_result: true,
-        }
+impl WinLook {
+    /// `None` when it stays.
+    pub(crate) fn closing(&self) -> Option<Duration> {
+        let after = Duration::from_secs(self.closes_after.level().into());
+        self.closes_by_itself.then_some(after)
     }
 }
 
@@ -60,8 +66,9 @@ pub(crate) struct Preview {
 pub(crate) struct Celebration {
     big_result: bool,
     effect: Option<Effect>,
-    /// Closes by itself.
     preview: Option<Preview>,
+    /// Length of a preview's big result.
+    length: Duration,
     started: Duration,
 }
 
@@ -81,9 +88,10 @@ impl Celebration {
             WinEffect::Random => rng.choice(kinds),
         };
         Self {
-            big_result: look.big_result,
+            big_result: true,
             effect: kind.map(|k| Effect::new(k, look.amount, rng.u64(..))),
             preview,
+            length: look.closing().unwrap_or(EFFECT_DURATION),
             started: now,
         }
     }
@@ -98,9 +106,13 @@ impl Celebration {
             .filter(|_| self.elapsed(now) < EFFECT_DURATION)
     }
 
-    /// Whether it has a big result, for as long as it runs.
     pub fn has_big_result(&self) -> bool {
         self.big_result
+    }
+
+    /// The effect plays on.
+    pub fn close_big_result(&mut self) {
+        self.big_result = false;
     }
 
     pub fn is_showing(&self, now: Duration) -> bool {
@@ -108,12 +120,12 @@ impl Celebration {
     }
 
     pub fn shows_big_result(&self, now: Duration) -> bool {
-        self.big_result && (self.preview.is_none() || self.elapsed(now) < EFFECT_DURATION)
+        self.big_result && (self.preview.is_none() || self.elapsed(now) < self.length)
     }
 
-    /// When the big result closes by itself.
-    pub fn big_result_end(&self) -> Option<Duration> {
-        (self.big_result && self.preview.is_some()).then_some(self.started + EFFECT_DURATION)
+    /// When the big result of a preview closes.
+    pub fn preview_end(&self) -> Option<Duration> {
+        self.preview.is_some().then_some(self.started + self.length)
     }
 
     pub fn preview(&self) -> Option<&Preview> {
@@ -139,9 +151,9 @@ impl Celebration {
     pub fn next_change(&self, now: Duration) -> Option<Duration> {
         let elapsed = self.elapsed(now);
         let pop = self.big_result.then_some(POP_DURATION);
-        let end = (self.effect.is_some() || (self.big_result && self.preview.is_some()))
-            .then_some(EFFECT_DURATION);
-        [pop, end]
+        let effect = self.effect.is_some().then_some(EFFECT_DURATION);
+        let preview = self.preview.is_some().then_some(self.length);
+        [pop, effect, preview]
             .into_iter()
             .flatten()
             .filter(|at| *at > elapsed)
@@ -157,10 +169,11 @@ mod tests {
 
     const T0: Duration = Duration::from_secs(50);
 
-    fn start(effect: WinEffect, big_result: bool, preview: bool) -> Celebration {
+    fn start(effect: WinEffect, closes: Option<u8>, preview: bool) -> Celebration {
         let look = WinLook {
             effect,
-            big_result,
+            closes_by_itself: closes.is_some(),
+            closes_after: closes.and_then(CloseDelay::new).unwrap_or_default(),
             ..WinLook::default()
         };
         let item = preview.then(|| Preview {
@@ -175,7 +188,8 @@ mod tests {
         let look = WinLook::default();
         assert_eq!(look.effect, WinEffect::Confetti);
         assert_eq!(look.amount, Amount::default());
-        assert!(look.big_result);
+        assert!(!look.closes_by_itself);
+        assert_eq!(look.closes_after.level(), 4);
     }
 
     #[test]
@@ -198,7 +212,6 @@ mod tests {
 
     #[test]
     fn everything_comes_to_rest() {
-        let end = T0 + EFFECT_DURATION;
         for effect in [
             WinEffect::None,
             WinEffect::Confetti,
@@ -206,15 +219,17 @@ mod tests {
             WinEffect::Rays,
             WinEffect::Random,
         ] {
-            for big in [true, false] {
+            for closes in [None, Some(1), Some(10)] {
                 for preview in [true, false] {
-                    let c = start(effect, big, preview);
+                    let c = start(effect, closes, preview);
+                    let length = Duration::from_secs(closes.unwrap_or(4).into());
+                    let end = T0 + EFFECT_DURATION.max(length);
                     assert_eq!(c.effect(T0).is_some(), effect != WinEffect::None);
-                    assert_eq!(c.shows_big_result(T0), big);
+                    assert!(c.shows_big_result(T0));
                     assert!(!c.is_animating(end));
                     assert!(c.effect(end).is_none());
                     assert_eq!(c.next_change(end), None);
-                    assert_eq!(c.shows_big_result(end), big && !preview);
+                    assert_eq!(c.shows_big_result(T0 + length), !preview);
                     // The reported times cover every change.
                     let mut now = T0;
                     while let Some(wait) = c.next_change(now) {
@@ -233,7 +248,7 @@ mod tests {
     #[test]
     fn pop_is_short_and_ends_at_full_size() {
         assert!((150..=400).contains(&POP_DURATION.as_millis()));
-        let c = start(WinEffect::None, true, false);
+        let c = start(WinEffect::None, None, false);
         assert!((c.scale(T0) - 0.4).abs() < 1e-9);
         assert_eq!(c.scale(T0 + POP_DURATION), 1.0);
         for i in 0..=100 {
