@@ -20,7 +20,7 @@ use slint::{
     VecModel,
 };
 use spin_wheel_core::{
-    AfterWin, Amount, Change, CloseDelay, Color, Font, Item, PALETTE, ShownSlice, Slowdown,
+    AfterWin, Amount, Change, CloseDelay, Color, Effect, Font, Item, PALETTE, ShownSlice, Slowdown,
     SpinLook, SpinSeconds, SpinSpeed, SpinState, SpinWheel, Stage, TextSize, WheelView, WinEffect,
     WinLook, WinnerStatus, is_valid_name,
 };
@@ -564,6 +564,7 @@ fn show_state(window: &AppWindow, wheel: &SpinWheel, now: Duration) {
     window.set_celebrating(wheel.is_celebrating(now));
     window.set_effect_colors(ModelRc::new(VecModel::from(effect_colors(wheel, now))));
     window.set_effect_is_light(wheel.effect(now).is_some_and(|(e, _)| e.is_light()));
+    window.set_effect_in_front(wheel.effect(now).is_some_and(|(e, _)| e.is_in_front()));
     window.set_animating(wheel.is_animating(now));
     window.set_result(match wheel.winner_status() {
         None => ResultKind::None,
@@ -610,6 +611,18 @@ fn light_image(
     effect.draw_light(elapsed, stage, columns as usize, pixels.make_mut_bytes());
     // femtovg blends premultiplied colour as `source + (1 - alpha) * behind`, so
     // light with low alpha adds.
+    slint::Image::from_rgba8_premultiplied(pixels)
+}
+
+/// The shade behind light, small because it has no details.
+fn shade_image(width: f32, height: f32) -> slint::Image {
+    if width < 1.0 || height < 1.0 {
+        return slint::Image::default();
+    }
+    let scale = 256.0 / width.max(height);
+    let (columns, rows) = ((width * scale).ceil(), (height * scale).ceil());
+    let mut pixels = SharedPixelBuffer::<Rgba8Pixel>::new(columns as u32, rows as u32);
+    Effect::draw_shade(columns as usize, pixels.make_mut_bytes());
     slint::Image::from_rgba8_premultiplied(pixels)
 }
 
@@ -757,6 +770,13 @@ fn create(
         let wheel = a.wheel.borrow();
         let effect = wheel.effect(a.now());
         effect.map_or(0.0, |(effect, elapsed)| effect.opacity(elapsed) as f32)
+    });
+    window.on_effect_shade_image(shade_image);
+    let a = app.clone();
+    window.on_effect_shade(move |_| {
+        let wheel = a.wheel.borrow();
+        let effect = wheel.effect(a.now());
+        effect.map_or(0.0, |(effect, elapsed)| effect.shade(elapsed) as f32)
     });
     let a = app.clone();
     window.on_effect_light(move |_, width, height, center_y, radius| {
@@ -1241,8 +1261,9 @@ mod tests {
                     assert!(path.as_pin_ref().fill().color().alpha() > 100);
                 }
                 let images = effect_images(&window);
-                assert_eq!(images.len(), usize::from([2, 4].contains(&effect)));
-                for (item, image) in &images {
+                // The shade and the light of lightning are apart.
+                assert_eq!(images.len(), [0, 0, 1, 0, 2][effect as usize]);
+                for (item, image) in images.iter().skip(usize::from(effect == 4)) {
                     assert_covers_the_wheel(&window, item);
                     let picture = image.as_pin_ref().source();
                     let pixels = picture.to_rgba8_premultiplied().unwrap();
@@ -1293,33 +1314,139 @@ mod tests {
         }
     }
 
+    /// Places in drawing order: under the winner box, its name, above the box.
+    fn drawn_around_the_box(window: &AppWindow, name: &str) -> (Vec<ItemRc>, ItemRc, Vec<ItemRc>) {
+        let found = RefCell::new((Vec::new(), None, Vec::new()));
+        let root = WindowInner::from_pub(window.window()).component();
+        ItemRc::new_root(root).visit_descendants(|item| {
+            let mut found = found.borrow_mut();
+            let (under, text, above) = &mut *found;
+            let place = item.geometry().size;
+            let drawn = item.downcast::<ImageItem>().is_some()
+                || item.downcast::<PathItem>().is_some_and(|p| {
+                    ![200.0, 100.0, 38.0].contains(&p.as_pin_ref().viewbox_width())
+                });
+            if drawn && place.width > 100.0 {
+                if text.is_some() { above } else { under }.push(item.clone());
+            } else if label_of(item).ends_with(&format!(": {name}")) {
+                *text = Some(item.clone());
+            }
+            ControlFlow::<()>::Continue(())
+        });
+        let (under, text, above) = found.into_inner();
+        (under, text.unwrap(), above)
+    }
+
+    fn pixels_of(item: &ItemRc) -> SharedPixelBuffer<Rgba8Pixel> {
+        let image = item.downcast::<ImageItem>().unwrap();
+        let source = image.as_pin_ref().source();
+        source.to_rgba8_premultiplied().unwrap()
+    }
+
     #[test]
-    fn lightning_strikes_the_winner_at_the_pointer() {
-        for preview in [false, true] {
+    fn lightning_strikes_above_the_winner_box() {
+        let long = "a long name ".repeat(20);
+        let mut covered = 0;
+        for size in [(680.0, 520.0), (960.0, 680.0), (1920.0, 1080.0)] {
+            for name in ["x", long.trim()] {
+                for preview in [false, true] {
+                    let (window, app) = open_with_names(&[name, name], ("Noto Sans", 0));
+                    resize(&window, size);
+                    if size.0 > 1000.0 {
+                        press(&window, Key::F11);
+                        settle();
+                        assert!(window.window().is_fullscreen());
+                    }
+                    window.invoke_win_look_changed(4, 5, 0, 4);
+                    // Just after the first strike.
+                    let ago = Duration::from_millis(370);
+                    if preview {
+                        assert!(app.act(|wheel, now| wheel.preview_win(now - ago, 1)));
+                    } else {
+                        win_ago(&app, AfterWin::Ask, ago);
+                    }
+                    settle();
+                    let (under, text, above) = drawn_around_the_box(&window, name);
+                    assert_eq!((under.len(), above.len()), (1, 1));
+                    for image in [&under[0], &above[0]] {
+                        let (image, wheel) = (image.geometry().size, window.get_wheel_width());
+                        assert!(image.width >= wheel && image.height >= window.get_wheel_height());
+                    }
+
+                    let place = bounds(&above[0]);
+                    let x = place.left + window.get_wheel_width() / 2.0;
+                    let x = x + window.get_wheel_disc() / 2.0 * 0.9;
+                    let y = place.top + window.get_wheel_height() / 2.0;
+                    let lit = pixels_of(&above[0]);
+                    let scale = lit.width() as f32 / (place.right - place.left);
+                    let at = |x: f32, y: f32| {
+                        let row = ((y - place.top) * scale) as u32;
+                        lit.as_slice()
+                            [(row * lit.width() + ((x - place.left) * scale) as u32) as usize]
+                    };
+                    let hit = at(x, y);
+                    assert!(hit.r > 100 && hit.g > 100 && hit.b > 150, "{hit:?}");
+                    let text = bounds(&text);
+                    covered += u32::from(text.right + 32.0 > x);
+                    // Nothing above the box darkens it, only what is under it does.
+                    assert!(lit.as_slice().iter().all(|p| p.a == 0));
+                    let shade = pixels_of(&under[0]);
+                    let middle = shade.height() / 2 * shade.width() + shade.width() / 2;
+                    assert_eq!(
+                        shade.as_slice()[middle as usize],
+                        Rgba8Pixel::new(0, 0, 0, 255)
+                    );
+                    let opacity = window.invoke_effect_shade(0);
+                    assert!((opacity - 0.5).abs() < 0.01, "{opacity}");
+                }
+            }
+        }
+        // There the box used to hide the strike.
+        assert!(covered >= 4, "{covered}");
+    }
+
+    #[test]
+    fn other_effects_stay_behind_the_winner_box() {
+        for effect in [1, 2, 3] {
+            for preview in [false, true] {
+                let (window, app) = open_with_names(&["x", "x"], ("Noto Sans", 0));
+                window.invoke_win_look_changed(effect, 5, 0, 4);
+                let ago = Duration::from_millis(800);
+                if preview {
+                    assert!(app.act(|wheel, now| wheel.preview_win(now - ago, 1)));
+                } else {
+                    win_ago(&app, AfterWin::Ask, ago);
+                }
+                settle();
+                let (under, _, above) = drawn_around_the_box(&window, "x");
+                assert!(!under.is_empty() && above.is_empty());
+                assert_eq!(window.invoke_effect_shade(0), 0.0);
+            }
+        }
+    }
+
+    #[test]
+    fn the_winner_can_be_answered_during_lightning() {
+        for answer in ["Keep", "Remove"] {
             let (window, app) = open();
-            window.invoke_win_look_changed(4, 5, 0, 4);
-            // Just after the first strike.
-            let ago = Duration::from_millis(370);
-            if preview {
-                assert!(app.act(|wheel, now| wheel.preview_win(now - ago, 1)));
-            } else {
-                win_ago(&app, AfterWin::Ask, ago);
+            window.invoke_win_look_changed(4, 10, 0, 4);
+            let count = app.wheel.borrow().items().len();
+            win_ago(&app, AfterWin::Ask, Duration::from_millis(370));
+            assert_eq!(effect_images(&window).len(), 2);
+            let texts = visible_texts(&window);
+            let text = texts.iter().find(|t| text_of(t) == answer).unwrap();
+            let place = bounds(text);
+            let middle = (
+                (place.left + place.right) / 2.0,
+                (place.top + place.bottom) / 2.0,
+            );
+            for kind in ["move", "down", "up"] {
+                mouse(&window, kind, middle);
             }
             settle();
-            let images = effect_images(&window);
-            let (item, image) = &images[0];
-            let picture = image
-                .as_pin_ref()
-                .source()
-                .to_rgba8_premultiplied()
-                .unwrap();
-            let place = bounds(item);
-            let scale = picture.width() as f32 / (place.right - place.left);
-            let x = window.get_wheel_width() / 2.0 + window.get_wheel_disc() / 2.0 * 0.9;
-            let y = window.get_wheel_height() / 2.0;
-            let at = (y * scale) as usize * picture.width() as usize + (x * scale) as usize;
-            let hit = picture.as_slice()[at];
-            assert!(hit.r > 100 && hit.g > 100 && hit.b > 150, "{hit:?}");
+            assert!(!window.get_big_result());
+            let left = app.wheel.borrow().items().len();
+            assert_eq!(left, count - usize::from(answer == "Remove"));
         }
     }
 

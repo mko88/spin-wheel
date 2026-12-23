@@ -152,11 +152,17 @@ impl Lightning {
         self.arcs.len() + self.bolts.iter().map(parts).sum::<usize>()
     }
 
-    /// Like [`Fireworks::draw`](crate::fireworks::Fireworks::draw).
-    pub fn draw(&self, t: f64, stage: Stage, width: usize, pixels: &mut [u8]) {
-        let mut canvas = Canvas::new(width, pixels);
+    /// How dark it is behind the light, 0 to 1.
+    pub fn shade(t: f64) -> f64 {
         let end = EFFECT_DURATION.as_secs_f64();
-        canvas.dim(DIM * (t / 0.3).min((end - t) / 0.3).clamp(0.0, 1.0));
+        DIM * (t / 0.3).min((end - t) / 0.3).clamp(0.0, 1.0)
+    }
+
+    /// Like [`Fireworks::draw`](crate::fireworks::Fireworks::draw), without the
+    /// dimming.
+    pub fn draw(&self, t: f64, stage: Stage, width: usize, pixels: &mut [u8]) {
+        pixels.fill(0);
+        let mut canvas = Canvas::new(width, pixels);
         for arc in &self.arcs {
             arc.draw(t - arc.at, stage, &mut canvas);
         }
@@ -250,6 +256,7 @@ impl Arc {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::effect::Effect;
     use crate::effect::tests::amounts;
 
     const STAGE: Stage = Stage {
@@ -444,9 +451,19 @@ mod tests {
         let mut l = lightning(10, 1);
         l.bolts.clear();
         l.arcs.clear();
+        let mut shade = vec![7; SIZE.0 * SIZE.1 * 4];
+        Effect::draw_shade(SIZE.0, &mut shade);
+        let shaded = |t| {
+            // The light itself does not darken anything.
+            assert!(frame(&l, t).iter().all(|p| *p == [0; 4]));
+            let strength = Lightning::shade(t);
+            let pixels = shade.as_chunks().0.iter();
+            let faded = |p: &[u8; 4]| p.map(|v| (f64::from(v) * strength) as u8);
+            pixels.map(faded).collect::<Vec<[u8; 4]>>()
+        };
         for i in 0..240 {
             let t = f64::from(i) / 60.0;
-            let picture = frame(&l, t);
+            let picture = shaded(t);
             assert!(picture.iter().all(|p| p[3] < 150 && light(p) == 0));
             assert!(picture[0][3] < 10 && picture[SIZE.0 / 2][3] < 10);
             let middle = pixel(&picture, STAGE.center)[3];
@@ -454,10 +471,10 @@ mod tests {
                 assert!((100..150).contains(&middle), "{t} {middle}");
             }
             // Comes and goes slowly.
-            let next = pixel(&frame(&l, t + 1.0 / 60.0), STAGE.center)[3];
+            let next = pixel(&shaded(t + 1.0 / 60.0), STAGE.center)[3];
             assert!(middle.abs_diff(next) < 12, "{t} {middle} {next}");
         }
-        assert_eq!(pixel(&frame(&l, 0.0), STAGE.center)[3], 0);
+        assert_eq!(pixel(&shaded(0.0), STAGE.center)[3], 0);
     }
 
     #[test]

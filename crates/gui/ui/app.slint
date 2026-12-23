@@ -1,6 +1,6 @@
 import { Slider, AboutSlint, Button, CheckBox, ComboBox, HorizontalBox, LineEdit, ListView, VerticalBox, Palette, ScrollView, TextEdit } from "std-widgets.slint";
 import { ItemView, SliceView, Wheel, FittedText } from "wheel.slint";
-import { BigResult, EffectOverlay } from "celebration.slint";
+import { BigResult, EffectLight, EffectOverlay } from "celebration.slint";
 
 export { SliceView }
 
@@ -733,6 +733,10 @@ export component AppWindow inherits Window {
     pure callback effect-path(int, duration, float, float, float) -> string;
     pure callback effect-opacity(duration) -> float;
     in property <bool> effect-is-light;
+    // Its light goes above the winner, its shade behind.
+    in property <bool> effect-in-front;
+    pure callback effect-shade-image(float, float) -> image;
+    pure callback effect-shade(duration) -> float;
     pure callback effect-light(duration, float, float, float, float) -> image;
     callback keep-winner();
     callback remove-winner();
@@ -1119,7 +1123,18 @@ export component AppWindow inherits Window {
                     layer-opacity(tick) => {
                         root.effect-opacity(tick)
                     }
-                    is-light: root.effect-is-light;
+                    has-shade: root.effect-in-front;
+                    shade-image(width, height) => {
+                        root.effect-shade-image(width, height)
+                    }
+                    shade-opacity(tick) => {
+                        root.effect-shade(tick)
+                    }
+                }
+                if root.effect-is-light && !root.effect-in-front && root.animating: EffectLight {
+                    width: 100%;
+                    height: 100%;
+                    center-y: wheel.height / 2;
                     radius: wheel.disc-size / 2;
                     light(tick, width, height, center-y, radius) => {
                         root.effect-light(tick, width, height, center-y, radius)
@@ -1145,6 +1160,16 @@ export component AppWindow inherits Window {
                     dismiss => {
                         root.focus-main();
                         root.dismiss();
+                    }
+                }
+
+                if root.effect-in-front && root.animating: EffectLight {
+                    width: 100%;
+                    height: 100%;
+                    center-y: wheel.height / 2;
+                    radius: wheel.disc-size / 2;
+                    light(tick, width, height, center-y, radius) => {
+                        root.effect-light(tick, width, height, center-y, radius)
                     }
                 }
 

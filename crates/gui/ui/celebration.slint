@@ -1,19 +1,38 @@
 import { Button } from "std-widgets.slint";
 import { FittedText, ItemView } from "wheel.slint";
 
-// Draws one path per layer, or one image of light. Takes no input.
+// The current frame of an effect made of light. Takes no input.
+export component EffectLight {
+    in property <length> center-y;
+    // Of the wheel.
+    in property <length> radius;
+    // Tick, width, height, centre y, radius.
+    pure callback light(duration, float, float, float, float) -> image;
+
+    Rectangle {
+        clip: true;
+        Image {
+            width: root.width;
+            height: root.height;
+            image-fit: fill;
+            image-rendering: smooth;
+            source: root.light(animation-tick(), root.width / 1px, root.height / 1px, root.center-y / 1px, root.radius / 1px);
+        }
+    }
+}
+
+// One path per layer, or the shade behind light. Takes no input.
 export component EffectOverlay {
     in property <bool> animating;
     in property <[color]> colors;
     in property <length> center-y;
-    // Of the wheel.
-    in property <length> radius;
     // Layer, tick, width, height, centre y.
     pure callback layer-path(int, duration, float, float, float) -> string;
     pure callback layer-opacity(duration) -> float;
-    in property <bool> is-light;
-    // Tick, width, height, centre y, radius.
-    pure callback light(duration, float, float, float, float) -> image;
+    in property <bool> has-shade;
+    // Width, height.
+    pure callback shade-image(float, float) -> image;
+    pure callback shade-opacity(duration) -> float;
 
     Rectangle {
         clip: true;
@@ -25,12 +44,13 @@ export component EffectOverlay {
             commands: root.animating ? root.layer-path(layer, animation-tick(), root.width / 1px, root.height / 1px, root.center-y / 1px) : "";
             fill: root.animating ? color.transparentize(1 - root.layer-opacity(animation-tick())) : color;
         }
-        if root.is-light && root.animating: Image {
+        if root.has-shade && root.animating: Image {
             width: root.width;
             height: root.height;
             image-fit: fill;
             image-rendering: smooth;
-            source: root.light(animation-tick(), root.width / 1px, root.height / 1px, root.center-y / 1px, root.radius / 1px);
+            source: root.shade-image(root.width / 1px, root.height / 1px);
+            opacity: root.shade-opacity(animation-tick());
         }
     }
 }

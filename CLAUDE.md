@@ -43,6 +43,9 @@ The UI must be replaceable without rewriting logic.
 - Effects have hard caps (`MAX_PARTICLES`, `MAX_LAYERS`). The UI draws confetti
   and rays as one path per layer. Fireworks and lightning are light: core fills
   a premultiplied RGBA image (`draw_light`) whose colours add to what is behind.
+  Lightning goes above the winner box (`is_in_front`). Its image has no
+  dimming: a still image (`draw_shade`) with a changing opacity (`shade`) dims
+  behind the box.
 - At most three bright flashes (large bursts, bolts) start in any second. Each
   stays local and fades out without flickering.
 - Effect motion is a closed-form function of seed and elapsed time.

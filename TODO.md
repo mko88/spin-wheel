@@ -13,5 +13,3 @@
 - Multiple saved wheels
 - Winner history
 - An exe manifest for modern-looking native dialogs
-- The winner box can hide the lightning strike in small windows and with longer
-  names (waiting for the user's choice)

@@ -3,7 +3,7 @@ use std::time::Duration;
 use fastrand::Rng;
 
 use crate::color::{Color, PALETTE};
-use crate::fireworks::Fireworks;
+use crate::fireworks::{Canvas, Fireworks};
 use crate::level::level;
 use crate::lightning::Lightning;
 
@@ -243,6 +243,27 @@ impl Effect {
     /// Whether to draw it with [`draw_light`](Self::draw_light), not in layers.
     pub fn is_light(&self) -> bool {
         self.light.is_some()
+    }
+
+    /// Whether its light goes above the big result, with only
+    /// [`draw_shade`](Self::draw_shade) behind it.
+    pub fn is_in_front(&self) -> bool {
+        self.kind == EffectKind::Lightning
+    }
+
+    /// Opacity of the shade behind the big result, 0 to 1.
+    pub fn shade(&self, elapsed: Duration) -> f64 {
+        if self.is_in_front() {
+            Lightning::shade(elapsed.as_secs_f64())
+        } else {
+            0.0
+        }
+    }
+
+    /// Fills `pixels` like [`draw_light`](Self::draw_light) with black that fades
+    /// out at the edges. The same for every frame.
+    pub fn draw_shade(width: usize, pixels: &mut [u8]) {
+        Canvas::new(width, pixels).dim(1.0);
     }
 
     /// Fills `pixels`, rows of `width` premultiplied RGBA pixels, to be drawn
