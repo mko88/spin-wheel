@@ -5,10 +5,13 @@ use fastrand::Rng;
 use crate::color::{Color, PALETTE};
 use crate::fireworks::Fireworks;
 use crate::level::level;
+use crate::lightning::Lightning;
 
-/// Length of every effect.
+/// Length of every effect but fireworks.
 pub const EFFECT_DURATION: Duration = Duration::from_secs(4);
-/// Most particles any effect uses.
+/// Length of fireworks.
+pub(crate) const FIREWORKS_DURATION: Duration = Duration::from_secs(6);
+/// Most particles any effect draws in one frame.
 pub const MAX_PARTICLES: usize = 640;
 /// Most layers any effect uses.
 pub const MAX_LAYERS: usize = 16;
@@ -37,6 +40,8 @@ pub enum EffectKind {
     Fireworks,
     /// Rotating sunburst.
     Rays,
+    /// Bolts that strike at the pointer.
+    Lightning,
 }
 
 level! {
@@ -55,8 +60,10 @@ impl Amount {
 pub struct Stage {
     /// Width divided by height.
     pub aspect: f64,
-    /// Where rays start.
+    /// Centre of the wheel.
     pub center: (f64, f64),
+    /// Radius of the wheel.
+    pub radius: f64,
 }
 
 /// Lengths are in units of the stage height, y grows downwards, angles are
@@ -121,7 +128,13 @@ pub struct Effect {
     amount: Amount,
     /// With the colour each has.
     motions: Vec<(usize, Motion)>,
-    fireworks: Option<Fireworks>,
+    light: Option<Light>,
+}
+
+#[derive(Clone, Debug)]
+enum Light {
+    Fireworks(Fireworks),
+    Lightning(Lightning),
 }
 
 impl Effect {
@@ -134,7 +147,7 @@ impl Effect {
                     (i % CONFETTI_COLORS, Motion::Confetti(piece))
                 })
                 .collect(),
-            EffectKind::Fireworks => Vec::new(),
+            EffectKind::Fireworks | EffectKind::Lightning => Vec::new(),
             EffectKind::Rays => {
                 let count = RAYS[amount.index()];
                 let step = 360.0 / count as f64;
@@ -149,12 +162,24 @@ impl Effect {
             kind,
             amount,
             motions,
-            fireworks: (kind == EffectKind::Fireworks).then(|| Fireworks::new(amount, &mut rng)),
+            light: match kind {
+                EffectKind::Fireworks => Some(Light::Fireworks(Fireworks::new(amount, &mut rng))),
+                EffectKind::Lightning => Some(Light::Lightning(Lightning::new(amount, &mut rng))),
+                EffectKind::Confetti | EffectKind::Rays => None,
+            },
         }
     }
 
     pub fn kind(&self) -> EffectKind {
         self.kind
+    }
+
+    /// After this, nothing is left of it.
+    pub fn duration(&self) -> Duration {
+        match self.kind {
+            EffectKind::Fireworks => FIREWORKS_DURATION,
+            _ => EFFECT_DURATION,
+        }
     }
 
     /// At most [`MAX_LAYERS`]. None for light, see [`draw_light`](Self::draw_light).
@@ -169,7 +194,7 @@ impl Effect {
                 let backs = fronts.clone().map(Color::shade);
                 backs.chain(fronts).map(solid).collect()
             }
-            EffectKind::Fireworks => Vec::new(),
+            EffectKind::Fireworks | EffectKind::Lightning => Vec::new(),
             EffectKind::Rays => [0xffd54a, 0xffa726]
                 .map(|rgb| Layer {
                     color: Color::rgb(rgb),
@@ -180,9 +205,9 @@ impl Effect {
     }
 
     /// Particles of one layer to draw `elapsed` after the start. Empty from
-    /// [`EFFECT_DURATION`] on.
+    /// [`duration`](Self::duration) on.
     pub fn particles(&self, layer: usize, elapsed: Duration, stage: Stage) -> Vec<Particle> {
-        if elapsed >= EFFECT_DURATION {
+        if elapsed >= self.duration() {
             return Vec::new();
         }
         let t = elapsed.as_secs_f64();
@@ -217,18 +242,20 @@ impl Effect {
 
     /// Whether to draw it with [`draw_light`](Self::draw_light), not in layers.
     pub fn is_light(&self) -> bool {
-        self.fireworks.is_some()
+        self.light.is_some()
     }
 
     /// Fills `pixels`, rows of `width` premultiplied RGBA pixels, to be drawn
     /// over the whole stage. Colour with little or no alpha adds to what is
-    /// behind; black with alpha dims it. Transparent from [`EFFECT_DURATION`]
-    /// on.
+    /// behind; black with alpha dims it. Transparent from
+    /// [`duration`](Self::duration) on.
     pub fn draw_light(&self, elapsed: Duration, stage: Stage, width: usize, pixels: &mut [u8]) {
-        match &self.fireworks {
-            Some(fireworks) if elapsed < EFFECT_DURATION => {
-                fireworks.draw(elapsed.as_secs_f64(), stage, width, pixels);
-            }
+        let t = elapsed.as_secs_f64();
+        match &self.light {
+            Some(light) if elapsed < self.duration() => match light {
+                Light::Fireworks(fireworks) => fireworks.draw(t, stage, width, pixels),
+                Light::Lightning(lightning) => lightning.draw(t, stage, width, pixels),
+            },
             _ => pixels.fill(0),
         }
     }
@@ -343,10 +370,11 @@ impl Motion {
 pub(crate) mod tests {
     use super::*;
 
-    const KINDS: [EffectKind; 3] = [
+    const KINDS: [EffectKind; 4] = [
         EffectKind::Confetti,
         EffectKind::Fireworks,
         EffectKind::Rays,
+        EffectKind::Lightning,
     ];
 
     pub fn amounts() -> impl Iterator<Item = Amount> {
@@ -356,11 +384,15 @@ pub(crate) mod tests {
     const STAGE: Stage = Stage {
         aspect: 1.6,
         center: (0.8, 0.45),
+        radius: 0.4,
     };
 
     fn count(effect: &Effect) -> usize {
-        let sparks = effect.fireworks.as_ref().map(Fireworks::count);
-        sparks.unwrap_or(effect.motions.len())
+        match &effect.light {
+            Some(Light::Fireworks(fireworks)) => fireworks.count(),
+            Some(Light::Lightning(lightning)) => lightning.count(),
+            None => effect.motions.len(),
+        }
     }
 
     fn light(effect: &Effect, ms: u64) -> Vec<u8> {
@@ -429,7 +461,11 @@ pub(crate) mod tests {
             for amount in amounts() {
                 let e = Effect::new(kind, amount, 1);
                 let layers = e.layers();
-                assert!(count(&e) <= 640 && layers.len() <= 16);
+                let most = match &e.light {
+                    Some(Light::Fireworks(f)) => f.most_at_once(),
+                    _ => count(&e),
+                };
+                assert!(most <= 640 && layers.len() <= 16, "{kind:?} {most}");
                 assert!(layers.iter().all(|l| (0.0..=1.0).contains(&l.opacity)));
                 assert_eq!(e.is_light(), layers.is_empty());
                 for ms in (0..5000).step_by(50) {
@@ -446,11 +482,12 @@ pub(crate) mod tests {
     #[test]
     fn effects_play_for_seconds_and_fade_out_before_the_end() {
         assert!((2..=6).contains(&EFFECT_DURATION.as_secs()));
-        let end = EFFECT_DURATION.as_millis() as u64;
         for kind in KINDS {
             for amount in amounts() {
                 for seed in 0..20 {
                     let e = Effect::new(kind, amount, seed);
+                    assert!((2..=6).contains(&e.duration().as_secs()));
+                    let end = e.duration().as_millis() as u64;
                     if e.is_light() {
                         assert!(light(&e, 1000).iter().any(|c| *c > 0));
                         assert!(light(&e, end).iter().all(|c| *c == 0));
@@ -483,6 +520,7 @@ pub(crate) mod tests {
                 let stage = Stage {
                     aspect,
                     center: (aspect / 2.0, 0.5),
+                    radius: aspect / 3.0,
                 };
                 for ms in (0..4000).step_by(40) {
                     for layer in 0..MAX_LAYERS {

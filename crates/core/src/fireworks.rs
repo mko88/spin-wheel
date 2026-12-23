@@ -3,24 +3,27 @@
 
 use fastrand::Rng;
 
-use crate::effect::{Amount, EFFECT_DURATION, Stage, between};
+use crate::effect::{Amount, FIREWORKS_DURATION, Stage, between};
 
-/// Bursts, and sparks in each, by amount. Three bursts leave no gap.
-const COUNTS: [(usize, usize); 10] = [
-    (3, 9),
-    (3, 16),
-    (3, 26),
-    (4, 34),
-    (5, 45),
-    (5, 56),
-    (6, 60),
-    (6, 72),
-    (7, 76),
-    (7, 90),
+/// Bursts with a flash, sparks in each, small bursts and sparks in each, by
+/// amount.
+const COUNTS: [(usize, usize, usize, usize); 10] = [
+    (4, 12, 0, 0),
+    (5, 18, 2, 10),
+    (6, 26, 5, 12),
+    (7, 34, 8, 14),
+    (8, 44, 12, 16),
+    (9, 54, 16, 18),
+    (10, 64, 21, 19),
+    (11, 76, 27, 20),
+    (12, 88, 33, 22),
+    (12, 110, 40, 24),
 ];
-/// First and last burst, in seconds. Seven bursts are just over a third of a
+/// First and last burst, in seconds. Twelve bursts are just over a third of a
 /// second apart, so at most three start in any second.
-const BURSTS: (f64, f64) = (0.6, 2.66);
+const BURSTS: (f64, f64) = (0.6, 4.6);
+/// First and last small burst.
+const SMALL: (f64, f64) = (0.8, 4.75);
 /// Speeds are per frame of the original.
 const FPS: f64 = 60.0;
 /// One pixel of the original, in stage heights.
@@ -31,11 +34,13 @@ const GRAVITY: f64 = 1.5;
 const STREAK: f64 = 9.0;
 /// Seconds that the trail of a rocket reaches back.
 const TRAIL: f64 = 0.2;
+/// Points tried on a line.
+const LINE_STEPS: u32 = 400;
 const FLASH: f64 = 0.16;
 /// Darkens what is behind the light, 0 to 1.
-const DIM: f64 = 0.5;
+pub(crate) const DIM: f64 = 0.5;
 
-type Rgb = [f32; 3];
+pub(crate) type Rgb = [f32; 3];
 
 const WARM: Rgb = [255.0, 190.0, 110.0];
 const COLORS: [Rgb; 8] = [
@@ -50,7 +55,7 @@ const COLORS: [Rgb; 8] = [
 ];
 
 #[derive(Clone, Debug)]
-struct Spark {
+pub(crate) struct Spark {
     direction: (f64, f64),
     speed: f64,
     /// Loss of brightness per frame.
@@ -70,6 +75,8 @@ struct Burst {
     y: f64,
     color: Rgb,
     sparks: Vec<Spark>,
+    /// Without a rocket and a flash.
+    small: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -79,42 +86,53 @@ pub(crate) struct Fireworks {
 
 impl Fireworks {
     pub fn new(amount: Amount, rng: &mut Rng) -> Self {
-        let (count, sparks) = COUNTS[amount.index()];
-        let interval = (BURSTS.1 - BURSTS.0) / (count - 1) as f64;
+        let (count, sparks, small, small_sparks) = COUNTS[amount.index()];
         let first = rng.usize(..COLORS.len());
-        let bursts = (0..count)
-            .map(|i| {
-                let color = COLORS[(first + 3 * i) % COLORS.len()];
-                // Every other burst has two colours.
-                let second = COLORS[(first + 3 * i + 5) % COLORS.len()];
-                let size = between(rng, 0.7, 1.25);
-                let x = between(rng, 0.15, 0.85);
-                Burst {
-                    at: BURSTS.0 + interval * i as f64,
-                    rise: between(rng, 0.5, 0.6),
-                    x,
-                    from: x + between(rng, -0.08, 0.08),
-                    y: between(rng, 0.16, 0.5),
-                    color,
-                    sparks: (0..sparks)
-                        .map(|s| {
-                            let turn = (s as f64 + rng.f64()) / sparks as f64;
-                            Spark {
-                                direction: (turn * std::f64::consts::TAU).sin_cos(),
-                                speed: size * between(rng, 2.0, 10.0),
-                                decay: between(rng, 0.015, 0.03),
-                                color: if i % 2 == 1 && s % 3 == 0 {
-                                    second
-                                } else {
-                                    color
-                                },
-                                flicker: rng.u32(..),
-                            }
-                        })
-                        .collect(),
-                }
-            })
-            .collect();
+        let color = |i: usize| COLORS[(first + 3 * i) % COLORS.len()];
+        // Every next burst is far from the one before.
+        let (across, small_across) = (rng.f64(), rng.f64());
+        let place = |start: f64, i: usize| (start + 0.618 * i as f64).fract();
+        let large = (0..count).map(|i| {
+            let size = between(rng, 0.7, 1.25);
+            let x = 0.12 + 0.76 * place(across, i);
+            Burst {
+                at: spread(BURSTS, i, count),
+                rise: between(rng, 0.5, 0.6),
+                x,
+                from: x + between(rng, -0.08, 0.08),
+                y: between(rng, 0.14, 0.52),
+                color: color(i),
+                sparks: (0..sparks)
+                    .map(|s| {
+                        let turn = (s as f64 + rng.f64()) / sparks as f64;
+                        // Every other burst has two colours.
+                        let second = i % 2 == 1 && s % 3 == 0;
+                        let color = if second { color(i + 7) } else { color(i) };
+                        Spark::new(turn, size, color, rng)
+                    })
+                    .collect(),
+                small: false,
+            }
+        });
+        let mut bursts: Vec<Burst> = large.collect();
+        bursts.extend((0..small).map(|i| {
+            let x = 0.05 + 0.9 * place(small_across, i);
+            Burst {
+                at: spread(SMALL, i, small),
+                rise: 0.0,
+                x,
+                from: x,
+                y: between(rng, 0.07, 0.72),
+                color: color(i + 1),
+                sparks: (0..small_sparks)
+                    .map(|s| {
+                        let turn = (s as f64 + rng.f64()) / small_sparks as f64;
+                        Spark::new(turn, 0.45, color(i + 1), rng)
+                    })
+                    .collect(),
+                small: true,
+            }
+        }));
         Self { bursts }
     }
 
@@ -123,11 +141,24 @@ impl Fireworks {
         self.bursts.iter().map(|b| b.sparks.len()).sum()
     }
 
+    /// Most sparks drawn in one frame.
+    #[cfg(test)]
+    pub fn most_at_once(&self) -> usize {
+        let lit = |b: &Burst, t: f64| {
+            let frame = (t - b.at) * FPS;
+            let lit = |s: &&Spark| frame >= 0.0 && 1.0 - s.decay * frame > s.decay;
+            b.sparks.iter().filter(lit).count()
+        };
+        let frames = (0..360).map(|i| f64::from(i) / FPS);
+        let counts = frames.map(|t| self.bursts.iter().map(|b| lit(b, t)).sum());
+        counts.max().unwrap_or(0)
+    }
+
     /// Fills `pixels`, premultiplied RGBA. Light has no alpha of its own: it
     /// adds to what is behind.
     pub fn draw(&self, t: f64, stage: Stage, width: usize, pixels: &mut [u8]) {
         let mut canvas = Canvas::new(width, pixels);
-        let end = EFFECT_DURATION.as_secs_f64();
+        let end = FIREWORKS_DURATION.as_secs_f64();
         canvas.dim(DIM * (t / 0.3).min((end - t) / 0.3).clamp(0.0, 1.0));
         for burst in &self.bursts {
             burst.draw(t, stage, &mut canvas);
@@ -147,7 +178,7 @@ impl Burst {
         let since = t - self.at;
         if since < 0.0 {
             let risen = since + self.rise;
-            if risen >= 0.0 {
+            if risen >= 0.0 && !self.small {
                 canvas.streak(0.0055, WARM, 0.8, |back| {
                     let share = (risen - back * TRAIL).max(0.0) / self.rise;
                     self.rocket(share, stage)
@@ -159,35 +190,61 @@ impl Burst {
         }
         let (x, y) = (self.x * stage.aspect, self.y);
         let flash = 1.0 - since / FLASH;
-        if flash > 0.0 {
+        if flash > 0.0 && !self.small {
             canvas.glow(x, y, 0.13, self.color, 0.7 * flash, 0.8 * flash);
         }
-        let frame = since * FPS;
-        let reach = PIXEL * stage.aspect.min(1.0);
-        for spark in &self.sparks {
-            let light = 1.0 - spark.decay * frame;
-            if light <= spark.decay {
-                continue;
-            }
-            let at = |frame: f64| {
-                let (sin, cos) = spark.direction;
-                let way = spark.speed * FRICTION * (1.0 - FRICTION.powf(frame)) / (1.0 - FRICTION);
-                (
-                    x + cos * way * reach,
-                    y + sin * way * reach + GRAVITY * PIXEL * frame,
-                )
-            };
-            let light = light * spark.flickering(frame);
-            canvas.streak(0.0065, spark.color, light, |back| {
-                at((frame - back * STREAK).max(0.0))
-            });
-            let (x, y) = at(frame);
-            canvas.glow(x, y, 0.02, spark.color, 0.45 * light, light);
-        }
+        draw_sparks(&self.sparks, (x, y), since, stage, canvas);
     }
 }
 
+/// Sparks that left `from` `since` seconds ago.
+pub(crate) fn draw_sparks(
+    sparks: &[Spark],
+    (x, y): (f64, f64),
+    since: f64,
+    stage: Stage,
+    canvas: &mut Canvas,
+) {
+    let frame = since * FPS;
+    let reach = PIXEL * stage.aspect.min(1.0);
+    for spark in sparks {
+        let light = 1.0 - spark.decay * frame;
+        if light <= spark.decay {
+            continue;
+        }
+        let at = |frame: f64| {
+            let (sin, cos) = spark.direction;
+            let way = spark.speed * FRICTION * (1.0 - FRICTION.powf(frame)) / (1.0 - FRICTION);
+            (
+                x + cos * way * reach,
+                y + sin * way * reach + GRAVITY * PIXEL * frame,
+            )
+        };
+        let light = light * spark.flickering(frame);
+        canvas.streak(0.0065, spark.color, light, |back| {
+            at((frame - back * STREAK).max(0.0))
+        });
+        let (x, y) = at(frame);
+        canvas.glow(x, y, 0.02, spark.color, 0.45 * light, light);
+    }
+}
+
+fn spread((first, last): (f64, f64), index: usize, count: usize) -> f64 {
+    first + (last - first) * index as f64 / (count - 1) as f64
+}
+
 impl Spark {
+    /// `turn` is a share of the circle.
+    pub fn new(turn: f64, size: f64, color: Rgb, rng: &mut Rng) -> Self {
+        Self {
+            direction: (turn * std::f64::consts::TAU).sin_cos(),
+            speed: size * between(rng, 2.0, 10.0),
+            decay: between(rng, 0.015, 0.03),
+            color,
+            flicker: rng.u32(..),
+        }
+    }
+
     /// 0.75 to 1, a new value every fourth frame.
     fn flickering(&self, frame: f64) -> f64 {
         let step = (frame / 4.0) as u32;
@@ -197,14 +254,14 @@ impl Spark {
 }
 
 /// Lengths are in units of its height.
-struct Canvas<'a> {
+pub(crate) struct Canvas<'a> {
     width: usize,
     height: usize,
     pixels: &'a mut [[u8; 4]],
 }
 
 impl<'a> Canvas<'a> {
-    fn new(width: usize, pixels: &'a mut [u8]) -> Self {
+    pub fn new(width: usize, pixels: &'a mut [u8]) -> Self {
         let pixels = pixels.as_chunks_mut().0;
         let height = pixels.len().checked_div(width).unwrap_or(0);
         Self {
@@ -215,7 +272,7 @@ impl<'a> Canvas<'a> {
     }
 
     /// Clears everything to a shade that fades out at the edges.
-    fn dim(&mut self, strength: f64) {
+    pub fn dim(&mut self, strength: f64) {
         let soft = (self.height as f32 * 0.08).max(1.0);
         let edge = |at: usize, size: usize| {
             let near = at.min(size - 1 - at) as f32 + 0.5;
@@ -235,7 +292,7 @@ impl<'a> Canvas<'a> {
     }
 
     /// A soft spot. `core` is the strength of its white centre.
-    fn glow(&mut self, x: f64, y: f64, radius: f64, color: Rgb, strength: f64, core: f64) {
+    pub fn glow(&mut self, x: f64, y: f64, radius: f64, color: Rgb, strength: f64, core: f64) {
         let scale = self.height as f64;
         let (x, y) = ((x * scale) as f32, (y * scale) as f32);
         let radius = ((radius * scale) as f32).max(1.0);
@@ -269,6 +326,40 @@ impl<'a> Canvas<'a> {
         }
     }
 
+    /// An even line from `at(0)` to `at(end)` with a white core.
+    pub fn line(
+        &mut self,
+        radius: f64,
+        core: f64,
+        color: Rgb,
+        strength: f64,
+        end: f64,
+        at: impl Fn(f64) -> (f64, f64),
+    ) {
+        let mut before = at(0.0);
+        // Way since the last spot of each kind.
+        let (mut halo, mut white) = (f64::MAX, f64::MAX);
+        for step in 1..=LINE_STEPS {
+            let share = f64::from(step) / f64::from(LINE_STEPS);
+            if share > end {
+                break;
+            }
+            let (x, y) = at(share);
+            let way = (x - before.0).hypot(y - before.1);
+            before = (x, y);
+            halo += way;
+            white += way;
+            if halo >= radius * 0.5 {
+                self.glow(x, y, radius, color, 0.28 * strength, 0.0);
+                halo = 0.0;
+            }
+            if white >= core * 0.7 {
+                self.glow(x, y, core, color, 0.6 * strength, strength);
+                white = 0.0;
+            }
+        }
+    }
+
     /// A line of spots that thins out and fades from `at(0)` to `at(1)`.
     fn streak(&mut self, radius: f64, color: Rgb, strength: f64, at: impl Fn(f64) -> (f64, f64)) {
         let (head, tail) = (at(0.0), at(1.0));
@@ -298,6 +389,7 @@ mod tests {
     const STAGE: Stage = Stage {
         aspect: 1.5,
         center: (0.75, 0.5),
+        radius: 0.45,
     };
     const SIZE: (usize, usize) = (300, 200);
 
@@ -359,6 +451,7 @@ mod tests {
                     color: COLORS[3],
                     flicker,
                 }],
+                small: false,
             }],
         }
     }
@@ -429,7 +522,7 @@ mod tests {
         assert!(lit(0.01) > 100 && lit(0.01) > lit(0.1) && lit(0.1) > 0);
         assert_eq!(lit(0.2), 0);
         let f = fireworks(10, 1);
-        for burst in &f.bursts {
+        for burst in f.bursts.iter().filter(|b| !b.small) {
             let picture = frame(&f, burst.at + 0.01);
             let bright = picture.iter().filter(|p| light(p) > 250).count();
             assert!(bright > 50);
@@ -441,11 +534,65 @@ mod tests {
     fn at_most_three_bursts_start_in_any_second() {
         for amount in amounts() {
             let f = Fireworks::new(amount, &mut Rng::with_seed(1));
-            assert!(f.bursts.len() >= 3);
-            for four in f.bursts.windows(4) {
+            let bright: Vec<&Burst> = f.bursts.iter().filter(|b| !b.small).collect();
+            assert!(bright.len() >= 3);
+            for four in bright.windows(4) {
                 assert!(four[3].at - four[0].at > 1.0);
             }
         }
+    }
+
+    #[test]
+    fn small_bursts_have_no_flash_and_fill_the_area() {
+        let f = fireworks(10, 1);
+        let mut small = f.clone();
+        small.bursts.retain(|b| b.small);
+        assert_eq!(small.bursts.len(), 40);
+        for burst in &small.bursts {
+            let mut one = small.clone();
+            one.bursts.retain(|b| b.at == burst.at);
+            assert!(frame(&one, burst.at - 0.01).iter().all(|p| light(p) == 0));
+            let bright = |after: f64| {
+                let picture = frame(&one, burst.at + after);
+                picture.iter().filter(|p| light(p) > 250).count()
+            };
+            assert!(
+                bright(0.0) < 60 && bright(0.15) > 20,
+                "{} {}",
+                bright(0.0),
+                bright(0.15)
+            );
+        }
+        for bursts in [&f.bursts[..12], &small.bursts[..12], &small.bursts[28..]] {
+            for third in 0..3 {
+                let (low, high) = (f64::from(third) / 3.0, f64::from(third + 1) / 3.0);
+                let here = bursts.iter().filter(|b| (low..high).contains(&b.x));
+                assert!(here.count() >= 2);
+            }
+        }
+    }
+
+    #[test]
+    fn ten_fills_the_sky_and_one_is_sparse() {
+        // Cells of a 6 by 4 grid that get bright within a second.
+        let filled = |level| -> usize {
+            (0..6)
+                .map(|seed| {
+                    let f = fireworks(level, seed);
+                    let mut cells = [false; 24];
+                    for i in 0..20 {
+                        let picture = frame(&f, 2.0 + f64::from(i) * 0.05);
+                        for (at, _) in picture.iter().enumerate().filter(|(_, p)| light(p) > 200) {
+                            let (x, y) = (at % SIZE.0, at / SIZE.0);
+                            cells[y / 50 * 6 + x / 50] = true;
+                        }
+                    }
+                    cells.iter().filter(|c| **c).count()
+                })
+                .sum()
+        };
+        let (one, ten) = (filled(1), filled(10));
+        assert!(ten >= 6 * 18 && one <= 6 * 12, "{one} {ten}");
     }
 
     #[test]
@@ -453,11 +600,11 @@ mod tests {
         for level in [1, 5, 10] {
             for seed in 0..10 {
                 let f = fireworks(level, seed);
-                for i in 2..32 {
+                for i in 2..52 {
                     let picture = frame(&f, f64::from(i) * 0.1);
                     assert!(picture.iter().any(|p| light(p) > 100), "{level} {seed} {i}");
                 }
-                assert!(frame(&f, 3.999).iter().all(|p| *p == [0; 4]));
+                assert!(frame(&f, 5.999).iter().all(|p| *p == [0; 4]));
             }
         }
     }
@@ -478,7 +625,7 @@ mod tests {
             let total: u64 = (0..6)
                 .map(|seed| {
                     let f = Fireworks::new(amount, &mut Rng::with_seed(seed));
-                    let frames = (0..38).map(|i| frame(&f, f64::from(i) * 0.1));
+                    let frames = (0..58).map(|i| frame(&f, f64::from(i) * 0.1));
                     frames.flatten().map(|p| u64::from(light(&p))).sum::<u64>()
                 })
                 .sum();
@@ -490,7 +637,7 @@ mod tests {
     #[test]
     fn colours_vary() {
         let f = fireworks(10, 1);
-        for pair in f.bursts.windows(2) {
+        for pair in f.bursts.windows(2).filter(|p| p[0].small == p[1].small) {
             assert_ne!(pair[0].color, pair[1].color);
         }
         let own = |s: &Spark| s.color == f.bursts[1].color;
@@ -509,7 +656,7 @@ mod tests {
             (7, 28 * 5 + 3),
             (400, 1600),
         ] {
-            for i in 0..40 {
+            for i in 0..60 {
                 f.draw(f64::from(i) * 0.1, STAGE, width, &mut vec![0; bytes]);
             }
         }

@@ -24,6 +24,7 @@ mod fireworks;
 mod geometry;
 mod item;
 mod level;
+mod lightning;
 mod spin;
 mod view;
 mod wheel;

@@ -38,8 +38,10 @@ The UI must be replaceable without rewriting logic.
 - `WheelView` gives the slices and angle to draw while slices move to new places.
   The UI calls `sync` after every change. `SpinWheel` itself changes at once.
 - Effects have hard caps (`MAX_PARTICLES`, `MAX_LAYERS`). The UI draws confetti
-  and rays as one path per layer. Fireworks are light: core fills a premultiplied
-  RGBA image (`draw_light`) whose colours add to what is behind.
+  and rays as one path per layer. Fireworks and lightning are light: core fills
+  a premultiplied RGBA image (`draw_light`) whose colours add to what is behind.
+- At most three bright flashes (large bursts, bolts) start in any second. Each
+  stays local and fades out without flickering.
 - Effect motion is a closed-form function of seed and elapsed time.
 - `to_json` and `from_json` turn the saved state into text and back; the text has
   a format version. Core never touches files. `crates/gui/src/store.rs` owns the
@@ -67,8 +69,9 @@ The UI must be replaceable without rewriting logic.
 FemtoVG (OpenGL) only. Do not enable `renderer-software`: it does not implement
 rotation, so the wheel would stand still and show the wrong winner.
 
-Fireworks rely on femtovg adding premultiplied colour with low alpha. After an
-upgrade of Slint or femtovg, recheck the blending and have the user look at them.
+Fireworks and lightning rely on femtovg adding premultiplied colour with low
+alpha. After an upgrade of Slint or femtovg, recheck the blending and have the
+user look at them.
 
 ## Dev container only
 

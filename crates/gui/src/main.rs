@@ -41,11 +41,12 @@ const MAX_LIGHT_PIXELS: f32 = 960.0 * 540.0;
 /// Half the viewbox size of the slice paths in wheel.slint.
 const PATH_RADIUS: f64 = 100.0;
 /// Entries of the "Effect" list.
-const EFFECTS: [(WinEffect, &str); 5] = [
+const EFFECTS: [(WinEffect, &str); 6] = [
     (WinEffect::None, "None"),
     (WinEffect::Confetti, "Confetti"),
     (WinEffect::Fireworks, "Fireworks"),
     (WinEffect::Rays, "Light rays"),
+    (WinEffect::Lightning, "Lightning"),
     (WinEffect::Random, "Random"),
 ];
 /// Entries of the "After a win" list.
@@ -590,7 +591,7 @@ fn effect_colors(wheel: &SpinWheel, now: Duration) -> Vec<slint::Color> {
 fn light_image(
     wheel: &SpinWheel,
     now: Duration,
-    (width, height, center_y): (f32, f32, f32),
+    (width, height, center_y, radius): (f32, f32, f32, f32),
     scale: f32,
 ) -> slint::Image {
     let Some((effect, elapsed)) = wheel.effect(now).filter(|(e, _)| e.is_light()) else {
@@ -606,6 +607,7 @@ fn light_image(
     let stage = Stage {
         aspect,
         center: (aspect / 2.0, f64::from(center_y / height)),
+        radius: f64::from(radius / height),
     };
     let mut pixels = SharedPixelBuffer::<Rgba8Pixel>::new(columns as u32, rows as u32);
     effect.draw_light(elapsed, stage, columns as usize, pixels.make_mut_bytes());
@@ -748,6 +750,7 @@ fn create(
         let stage = Stage {
             aspect,
             center: (aspect / 2.0, f64::from(center_y / height)),
+            radius: 0.0,
         };
         let particles = effect.particles(layer, elapsed, stage);
         path::particle_path(&particles, height.into()).into()
@@ -759,12 +762,13 @@ fn create(
         effect.map_or(0.0, |(effect, elapsed)| effect.opacity(elapsed) as f32)
     });
     let a = app.clone();
-    window.on_effect_light(move |_, width, height, center_y| {
+    window.on_effect_light(move |_, width, height, center_y, radius| {
         let scale = a
             .window
             .upgrade()
             .map_or(1.0, |w| w.window().scale_factor());
-        light_image(&a.wheel.borrow(), a.now(), (width, height, center_y), scale)
+        let place = (width, height, center_y, radius);
+        light_image(&a.wheel.borrow(), a.now(), place, scale)
     });
     window.on_is_valid_name(|name| is_valid_name(&name));
     let a = app.clone();
@@ -1139,7 +1143,7 @@ mod tests {
 
     #[test]
     fn effects_are_drawn_over_the_whole_wheel() {
-        for (effect, layers) in [(1, 16), (2, 0), (3, 2)] {
+        for (effect, layers) in [(1, 16), (2, 0), (3, 2), (4, 0)] {
             for preview in [false, true] {
                 let (window, app) = open();
                 window.invoke_win_look_changed(effect, 5, 0, 4);
@@ -1159,7 +1163,7 @@ mod tests {
                     assert!(path.as_pin_ref().fill().color().alpha() > 100);
                 }
                 let images = effect_images(&window);
-                assert_eq!(images.len(), usize::from(effect == 2));
+                assert_eq!(images.len(), usize::from([2, 4].contains(&effect)));
                 for (item, image) in &images {
                     assert_covers_the_wheel(&window, item);
                     let picture = image.as_pin_ref().source();
@@ -1212,6 +1216,39 @@ mod tests {
     }
 
     #[test]
+    fn lightning_strikes_the_winner_at_the_pointer() {
+        for preview in [false, true] {
+            let (window, app) = open();
+            window.invoke_win_look_changed(4, 5, 0, 4);
+            if preview {
+                window.invoke_preview();
+            } else {
+                win(&app, AfterWin::Ask);
+            }
+            // Just after the first strike.
+            let started = std::time::Instant::now();
+            while started.elapsed() < Duration::from_millis(370) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            settle();
+            let images = effect_images(&window);
+            let (item, image) = &images[0];
+            let picture = image
+                .as_pin_ref()
+                .source()
+                .to_rgba8_premultiplied()
+                .unwrap();
+            let place = bounds(item);
+            let scale = picture.width() as f32 / (place.right - place.left);
+            let x = window.get_wheel_width() / 2.0 + window.get_wheel_disc() / 2.0 * 0.9;
+            let y = window.get_wheel_height() / 2.0;
+            let at = (y * scale) as usize * picture.width() as usize + (x * scale) as usize;
+            let hit = picture.as_slice()[at];
+            assert!(hit.r > 100 && hit.g > 100 && hit.b > 150, "{hit:?}");
+        }
+    }
+
+    #[test]
     fn the_light_image_has_a_limit() {
         let mut wheel = SpinWheel::with_names(["a"]);
         wheel.set_win_look(WinLook {
@@ -1220,12 +1257,24 @@ mod tests {
         });
         let now = Duration::from_secs(1);
         let size = |width, height, scale| {
-            light_image(&wheel, now, (width, height, height / 2.0), scale).size()
+            light_image(
+                &wheel,
+                now,
+                (width, height, height / 2.0, height / 3.0),
+                scale,
+            )
+            .size()
         };
         assert_eq!(size(600.0, 400.0, 1.0), slint::Image::default().size());
         assert!(wheel.preview_win(Duration::ZERO, 1));
         let size = |width, height, scale| {
-            let size = light_image(&wheel, now, (width, height, height / 2.0), scale).size();
+            let size = light_image(
+                &wheel,
+                now,
+                (width, height, height / 2.0, height / 3.0),
+                scale,
+            )
+            .size();
             (size.width, size.height)
         };
         assert_eq!(size(600.0, 400.0, 1.0), (300, 200));

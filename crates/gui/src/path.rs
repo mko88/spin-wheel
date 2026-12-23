@@ -145,6 +145,7 @@ mod tests {
             let effect = Effect::new(kind, Amount::MAX, 7);
             let stage = Stage {
                 aspect: 1.7,
+                radius: 0.4,
                 center: (0.85, 0.45),
             };
             for ms in (0..4000).step_by(20) {

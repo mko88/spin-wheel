@@ -17,6 +17,7 @@ pub enum WinEffect {
     Confetti,
     Fireworks,
     Rays,
+    Lightning,
     /// One of the others each time.
     Random,
 }
@@ -79,12 +80,14 @@ impl Celebration {
             EffectKind::Confetti,
             EffectKind::Fireworks,
             EffectKind::Rays,
+            EffectKind::Lightning,
         ];
         let kind = match look.effect {
             WinEffect::None => None,
             WinEffect::Confetti => Some(EffectKind::Confetti),
             WinEffect::Fireworks => Some(EffectKind::Fireworks),
             WinEffect::Rays => Some(EffectKind::Rays),
+            WinEffect::Lightning => Some(EffectKind::Lightning),
             WinEffect::Random => rng.choice(kinds),
         };
         Self {
@@ -103,7 +106,7 @@ impl Celebration {
     pub fn effect(&self, now: Duration) -> Option<&Effect> {
         self.effect
             .as_ref()
-            .filter(|_| self.elapsed(now) < EFFECT_DURATION)
+            .filter(|effect| self.elapsed(now) < effect.duration())
     }
 
     pub fn has_big_result(&self) -> bool {
@@ -151,7 +154,7 @@ impl Celebration {
     pub fn next_change(&self, now: Duration) -> Option<Duration> {
         let elapsed = self.elapsed(now);
         let pop = self.big_result.then_some(POP_DURATION);
-        let effect = self.effect.is_some().then_some(EFFECT_DURATION);
+        let effect = self.effect.as_ref().map(Effect::duration);
         let preview = self.preview.is_some().then_some(self.length);
         [pop, effect, preview]
             .into_iter()
@@ -202,7 +205,7 @@ mod tests {
             let c = Celebration::new(look, None, T0, seed);
             c.effect(T0).unwrap().kind()
         };
-        let mut seen = [0; 3];
+        let mut seen = [0; 4];
         for seed in 0..300 {
             assert_eq!(kind(seed), kind(seed));
             seen[kind(seed) as usize] += 1;
@@ -217,13 +220,21 @@ mod tests {
             WinEffect::Confetti,
             WinEffect::Fireworks,
             WinEffect::Rays,
+            WinEffect::Lightning,
             WinEffect::Random,
         ] {
             for closes in [None, Some(1), Some(10)] {
                 for preview in [true, false] {
                     let c = start(effect, closes, preview);
                     let length = Duration::from_secs(closes.unwrap_or(4).into());
-                    let end = T0 + EFFECT_DURATION.max(length);
+                    let plays = match c.effect(T0).map(Effect::kind) {
+                        None => 0,
+                        Some(EffectKind::Fireworks) => 6,
+                        Some(_) => 4,
+                    };
+                    let plays = Duration::from_secs(plays);
+                    assert_eq!(c.effect(T0 + plays / 2).is_some(), !plays.is_zero());
+                    let end = T0 + plays.max(length).max(POP_DURATION);
                     assert_eq!(c.effect(T0).is_some(), effect != WinEffect::None);
                     assert!(c.shows_big_result(T0));
                     assert!(!c.is_animating(end));

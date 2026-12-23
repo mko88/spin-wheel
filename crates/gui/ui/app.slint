@@ -708,7 +708,7 @@ export component AppWindow inherits Window {
     pure callback effect-path(int, duration, float, float, float) -> string;
     pure callback effect-opacity(duration) -> float;
     in property <bool> effect-is-light;
-    pure callback effect-light(duration, float, float, float) -> image;
+    pure callback effect-light(duration, float, float, float, float) -> image;
     callback keep-winner();
     callback remove-winner();
     callback undo();
@@ -1088,8 +1088,9 @@ export component AppWindow inherits Window {
                         root.effect-opacity(tick)
                     }
                     is-light: root.effect-is-light;
-                    light(tick, width, height, center-y) => {
-                        root.effect-light(tick, width, height, center-y)
+                    radius: wheel.disc-size / 2;
+                    light(tick, width, height, center-y, radius) => {
+                        root.effect-light(tick, width, height, center-y, radius)
                     }
                 }
 

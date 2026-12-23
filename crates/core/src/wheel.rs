@@ -1955,6 +1955,25 @@ mod tests {
     }
 
     #[test]
+    fn fireworks_play_on_after_the_removal() {
+        let mut w = wheel(AfterWin::Remove);
+        w.set_win_look(WinLook {
+            effect: WinEffect::Fireworks,
+            ..WinLook::default()
+        });
+        let (_, end) = win(&mut w, T0, 1);
+        let removed = end + Duration::from_secs(4);
+        assert_eq!(w.next_update(end), Some(removed - end));
+        assert!(w.update(removed));
+        assert_eq!(w.items().len(), 3);
+        assert!(w.effect(removed).is_some() && w.is_celebrating(removed));
+        let over = end + Duration::from_secs(6);
+        assert!(w.effect(over - TICK).is_some() && w.effect(over).is_none());
+        assert!(!w.is_celebrating(over));
+        assert!(w.start_spin(removed, 2).is_some());
+    }
+
+    #[test]
     fn a_question_never_closes_by_itself() {
         let mut w = wheel(AfterWin::Ask);
         w.set_win_look(closing(1));
@@ -2147,9 +2166,10 @@ mod tests {
         });
         let stage = crate::effect::Stage {
             aspect: 1.5,
+            radius: 0.4,
             center: (0.75, 0.5),
         };
-        let mut seen = [0; 3];
+        let mut seen = [0; 4];
         let mut confetti = Vec::new();
         let mut now = T0;
         for seed in 0..90 {

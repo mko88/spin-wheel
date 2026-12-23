@@ -27,8 +27,9 @@ the app shows an error message and closes.
   replaces the 4 seconds before an automatic removal. A **Keep** or **Remove**
   question always waits for your answer.
 - **Effect** (in Settings): **Confetti**, **Fireworks**, **Light rays**,
-  **Random** (one of the three each time) or **None**. **Amount** sets how
-  much of it you see, from 1 to 10. Effects last 4 seconds.
+  **Lightning** (bolts strike the winner at the pointer), **Random** (one of
+  the four each time) or **None**. **Amount** sets how much of it you see, from
+  1 to 10. Fireworks last 6 seconds, the others 4.
 - **Spin** (in Settings): how the wheel turns, from the next spin on.
   - **Duration**: the whole spin, 2 to 20 seconds.
   - **Speed**: the top speed. With many items the wheel turns more slowly, so

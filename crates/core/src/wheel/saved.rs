@@ -14,11 +14,12 @@ const AFTER_WIN: [(AfterWin, &str); 3] = [
     (AfterWin::Keep, "keep"),
     (AfterWin::Remove, "remove"),
 ];
-const EFFECTS: [(WinEffect, &str); 5] = [
+const EFFECTS: [(WinEffect, &str); 6] = [
     (WinEffect::None, "none"),
     (WinEffect::Confetti, "confetti"),
     (WinEffect::Fireworks, "fireworks"),
     (WinEffect::Rays, "rays"),
+    (WinEffect::Lightning, "lightning"),
     (WinEffect::Random, "random"),
 ];
 /// Why saved text gives no wheel.
