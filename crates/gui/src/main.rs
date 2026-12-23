@@ -2967,6 +2967,79 @@ mod tests {
         }
     }
 
+    /// The spin that runs is over.
+    fn finish_spin(app: &Rc<App>) {
+        app.act(|wheel, now| assert!(wheel.update(now + Duration::from_secs(60))));
+        settle();
+        wait(200);
+        wait(200);
+    }
+
+    #[test]
+    fn a_spin_ends_the_press_of_the_mouse() {
+        for on_button in [true, false] {
+            for let_go_early in [true, false] {
+                let (window, app) = open();
+                window.invoke_win_look_changed(0, 1, 0, 4);
+                let resting = spin_button(&window);
+                let (x, y) = middle_of(&window);
+                let away = window.get_wheel_disc() * if on_button { 0.0 } else { 0.3 };
+                let at = (x, y + away);
+                mouse(&window, "down", at);
+                settle();
+                press(&window, " ");
+                assert!(spinning(&app));
+                if let_go_early {
+                    mouse(&window, "up", at);
+                }
+                finish_spin(&app);
+                assert!(window.get_can_spin() && window.get_big_result());
+                let after = spin_button(&window);
+                assert!((after.face.2 - resting.face.2).abs() < 0.5, "{after:?}");
+                if !let_go_early {
+                    mouse(&window, "up", at);
+                    settle();
+                }
+                assert!(!spinning(&app) && window.get_big_result());
+                // The next click counts again.
+                assert!(app.act(|wheel, now| wheel.dismiss(now)));
+                settle();
+                click(&window, at.0, at.1);
+                assert!(spinning(&app));
+            }
+        }
+    }
+
+    #[test]
+    fn an_inactive_window_lets_go_of_the_button() {
+        let (window, app) = open();
+        let active = |active| {
+            let event = WindowEvent::WindowActiveChanged(active);
+            window.window().dispatch_event(event);
+            settle();
+        };
+        let resting = spin_button(&window);
+        let (x, y) = middle_of(&window);
+        mouse(&window, "down", (x, y));
+        settle();
+        wait(200);
+        assert_down(&spin_button(&window), &resting);
+        active(false);
+        let is_up = || {
+            wait(200);
+            wait(200);
+            let look = spin_button(&window);
+            assert!((look.face.2 - resting.face.2).abs() < 0.5, "{look:?}");
+        };
+        is_up();
+        active(true);
+        is_up();
+        mouse(&window, "up", (x, y));
+        assert!(!spinning(&app));
+        click(&window, x, y);
+        assert!(spinning(&app));
+    }
+
     #[test]
     fn only_the_arrows_turn_with_the_wheel() {
         let (window, _app) = open();

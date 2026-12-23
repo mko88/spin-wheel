@@ -713,7 +713,7 @@ export component AppWindow inherits Window {
     // False if the text cannot be used.
     callback save-text(string) -> bool;
     callback restore-text();
-    callback is-active() -> bool;
+    pure callback is-active() -> bool;
     callback resized();
     // The buttons under the mouse go away.
     callback buttons-hidden();
@@ -1103,6 +1103,7 @@ export component AppWindow inherits Window {
                         spinning: root.spinning;
                         can-spin: root.can-spin;
                         empty: root.items.length == 0;
+                        window-active: root.is-active();
                         winner-path: root.moving ? root.frame-winner-path(animation-tick()) : root.winner-path;
                         spin => {
                             root.start-spin();

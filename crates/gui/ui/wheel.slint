@@ -73,10 +73,12 @@ export component Wheel {
     in property <bool> empty;
     in property <string> winner-path;
     pure callback frame-slice(int, duration) -> SliceView;
+    in property <bool> window-active: true;
     callback spin();
 
-    // Plays the press of a spin that was not started on the button.
+    // For every spin. Plays the press if it was not started on the button.
     public function press-button() {
+        root.armed = false;
         if !root.clicking-button {
             knob.tap();
         }
@@ -88,6 +90,14 @@ export component Wheel {
     private property <color> frame: Palette.color-scheme == ColorScheme.dark ? #e6e8ee : #2b2f3a;
     // The mouse already pressed the button.
     private property <bool> clicking-button;
+    // The press may still become a click.
+    private property <bool> armed;
+
+    changed window-active => {
+        if !root.window-active {
+            root.armed = false;
+        }
+    }
 
     min-width: 300px;
     min-height: 300px;
@@ -179,7 +189,7 @@ export component Wheel {
         can-spin: root.can-spin;
         spinning: root.spinning;
         hovered: touch.has-hover;
-        held: touch.pressed && touch.on-button && root.can-spin;
+        held: root.armed && touch.pressed && touch.on-button && root.can-spin;
     }
 
     if root.empty: Text {
@@ -202,12 +212,15 @@ export component Wheel {
         enabled: root.can-spin;
         mouse-cursor: root.can-spin ? pointer : default;
         pointer-event(event) => {
-            if event.kind == PointerEventKind.down && event.button == PointerEventButton.left && root.can-spin && self.on-button {
-                knob.tap();
+            if event.kind == PointerEventKind.down && event.button == PointerEventButton.left && root.can-spin {
+                root.armed = true;
+                if self.on-button {
+                    knob.tap();
+                }
             }
         }
         clicked => {
-            if self.from-centre <= root.radius {
+            if root.armed && self.from-centre <= root.radius {
                 root.clicking-button = self.on-button;
                 root.spin();
                 root.clicking-button = false;
