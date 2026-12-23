@@ -33,10 +33,12 @@ the app shows an error message and closes.
   1 to 10. Fireworks last 6 seconds, the others 4.
 - **Spin** (in Settings): how the wheel turns, from the next spin on.
   - **Duration**: the whole spin, 2 to 20 seconds.
-  - **Speed**: the top speed. With many items the wheel turns more slowly, so
-    that it never seems to stand still or turn backwards.
+  - **Speed**: the top speed. It is lower with more items, because on a screen
+    with 60 frames per second a fast wheel seems to turn backwards. With more
+    than 24 items that can still happen at high speeds.
   - **Slowdown**: how much of the time is spent slowing down. A low value stops
-    the wheel abruptly.
+    the wheel abruptly. In short or slow spins it has less effect, because the
+    wheel has to reach the winner in time.
 - **Preview** (in Settings): plays the current effect and pop-up without
   spinning. The result does not change, and the pop-up closes by itself. An
   automatic removal waits until it has closed.

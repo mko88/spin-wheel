@@ -648,6 +648,10 @@ export component AppWindow inherits Window {
     in-out property <float> spin-slowdown;
     in property <int> least-spin-seconds;
     in property <int> most-spin-seconds;
+    in property <int> least-spin-speed;
+    in property <int> most-spin-speed;
+    in property <int> least-slowdown;
+    in property <int> most-slowdown;
     in property <bool> celebrating;
     in property <bool> animating;
     in property <[color]> effect-colors;
@@ -746,6 +750,8 @@ export component AppWindow inherits Window {
     out property <length> undo-top: undo-button.absolute-position.y;
     out property <length> list-top: list.absolute-position.y;
     out property <length> list-bottom: list.absolute-position.y + list.visible-height;
+    // Left to scroll.
+    out property <length> list-rest: list.content-height - list.visible-height + list.content-y;
     out property <length> wheel-disc: wheel.disc-size;
     out property <length> wheel-hub: wheel.hub-size;
     out property <length> panel-room: 288px;
@@ -1370,8 +1376,8 @@ export component AppWindow inherits Window {
                                     settings-page.note(self.slider-focused, self.absolute-position.y, self.height);
                                 }
                                 label: "Speed";
-                                minimum: 1;
-                                maximum: 10;
+                                minimum: root.least-spin-speed;
+                                maximum: root.most-spin-speed;
                                 value <=> root.spin-speed;
                                 selected => {
                                     root.change-spin-look();
@@ -1382,8 +1388,8 @@ export component AppWindow inherits Window {
                                     settings-page.note(self.slider-focused, self.absolute-position.y, self.height);
                                 }
                                 label: "Slowdown";
-                                minimum: 1;
-                                maximum: 10;
+                                minimum: root.least-slowdown;
+                                maximum: root.most-slowdown;
                                 value <=> root.spin-slowdown;
                                 selected => {
                                     root.change-spin-look();

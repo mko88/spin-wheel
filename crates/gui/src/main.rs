@@ -968,6 +968,10 @@ fn create(
     window.set_items(app.rows.clone().into());
     window.set_least_spin_seconds(SpinSeconds::MIN.level().into());
     window.set_most_spin_seconds(SpinSeconds::MAX.level().into());
+    window.set_least_spin_speed(SpinSpeed::MIN.level().into());
+    window.set_most_spin_speed(SpinSpeed::MAX.level().into());
+    window.set_least_slowdown(Slowdown::MIN.level().into());
+    window.set_most_slowdown(Slowdown::MAX.level().into());
     window.set_least_text_size(TextSize::MIN.percent().into());
     window.set_most_text_size(TextSize::MAX.percent().into());
     window.set_text_size_step(TextSize::STEP.into());
@@ -2015,6 +2019,29 @@ mod tests {
     }
 
     #[test]
+    fn opening_the_last_row_scrolls_once_exactly_to_the_end() {
+        // Where the open row fits.
+        for height in (600..=860).step_by(20) {
+            for other in [None, Some(0), Some(6)] {
+                let (window, _app) = open();
+                resize(&window, (800.0, height as f32));
+                if let Some(row) = other {
+                    window.invoke_toggle_item(row);
+                    show_open_row();
+                }
+                let before = window.get_reveals();
+                window.invoke_toggle_item(7);
+                show_open_row();
+                let rest = window.get_list_rest();
+                assert!(rest.abs() < 1.0, "{height} {other:?} {rest}");
+                // Past the end, the list would have to scroll back.
+                let reveals = window.get_reveals() - before;
+                assert!(reveals <= 1, "{height} {other:?} {reveals}");
+            }
+        }
+    }
+
+    #[test]
     fn an_open_row_and_its_controls_scroll_into_view() {
         let names = long_names();
         for size in [(680.0, 520.0), (960.0, 680.0)] {
@@ -2710,16 +2737,6 @@ mod tests {
         for key in [Key::Tab, Key::Tab, Key::Tab, Key::Tab, Key::Tab] {
             press(&window, key);
         }
-        for key in [
-            Key::End,
-            Key::LeftArrow,
-            Key::Tab,
-            Key::Home,
-            Key::Tab,
-            Key::LeftArrow,
-        ] {
-            press(&window, key);
-        }
         let shown = |w: &AppWindow| {
             (
                 w.get_spin_seconds(),
@@ -2727,7 +2744,21 @@ mod tests {
                 w.get_spin_slowdown(),
             )
         };
-        assert_eq!(shown(&window), (19.0, 1.0, 7.0));
+        for (key, values) in [
+            (Key::Home, (2.0, 7.0, 8.0)),
+            (Key::End, (20.0, 7.0, 8.0)),
+            (Key::LeftArrow, (19.0, 7.0, 8.0)),
+            (Key::Tab, (19.0, 7.0, 8.0)),
+            (Key::End, (19.0, 10.0, 8.0)),
+            (Key::Home, (19.0, 1.0, 8.0)),
+            (Key::Tab, (19.0, 1.0, 8.0)),
+            (Key::End, (19.0, 1.0, 10.0)),
+            (Key::Home, (19.0, 1.0, 1.0)),
+            (Key::RightArrow, (19.0, 1.0, 2.0)),
+        ] {
+            press(&window, key);
+            assert_eq!(shown(&window), values);
+        }
         assert_eq!(count_text(&window, "19 s"), 1);
         window.invoke_spin_look_changed(21, 3, 1);
         window.invoke_spin_look_changed(9, 0, 1);
@@ -2736,7 +2767,7 @@ mod tests {
         assert!((18.0..=19.0).contains(&wait.as_secs_f64()), "{wait:?}");
         app.close().unwrap();
         let (window, _app) = open_with(dir.path());
-        assert_eq!(shown(&window), (19.0, 1.0, 7.0));
+        assert_eq!(shown(&window), (19.0, 1.0, 2.0));
     }
 
     #[test]
