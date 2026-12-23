@@ -1,6 +1,16 @@
 # Spin Wheel
 
-A small native Windows app that picks a random item by spinning a wheel.
+A small native Windows app that picks a random item by spinning a wheel. Add your
+own items, give them colours and fonts, and choose the effect for the winner.
+
+## Download
+
+Get the zip from
+[Releases](https://github.com/mko88/spin-wheel/releases/latest), unpack it and
+start `spin-wheel.exe`. There is nothing to install.
+
+The exe is not signed, so Windows may warn about an unknown publisher. To start
+it anyway, choose **More info**, then **Run anyway**.
 
 ## Requirements
 
@@ -163,6 +173,9 @@ The icon is drawn from `large.svg` and `small.svg` (up to 40 pixels) in
 the dev container and commit the new `spin-wheel.ico` and `spin-wheel.png`.
 
 ## Licence
+
+Spin Wheel is under the [MIT License](LICENSE). The licences of everything else
+in the exe are in [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt).
 
 Slint is used under the Slint Royalty-free Desktop, Mobile, and Web
 Applications License 2.0; the About dialog shows the Slint attribution.
