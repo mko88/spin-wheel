@@ -11,8 +11,8 @@ use std::time::{Duration, Instant};
 
 use slint::{ComponentHandle, ModelRc, SharedString, Timer, TimerMode, VecModel};
 use spin_wheel_core::{
-    AfterWin, Amount, Color, Font, Item, PALETTE, SpinState, SpinWheel, Stage, WinEffect, WinLook,
-    WinnerStatus, is_valid_name,
+    AfterWin, Amount, Color, Font, Item, PALETTE, ShownSlice, SpinState, SpinWheel, Stage,
+    WheelView, WinEffect, WinLook, WinnerStatus, is_valid_name,
 };
 
 slint::include_modules!();
@@ -61,10 +61,13 @@ const SAMPLES: [&str; 8] = [
 
 struct App {
     wheel: RefCell<SpinWheel>,
+    view: RefCell<WheelView>,
     clock: Instant,
     timer: Timer,
     /// Items currently in the window.
     shown: RefCell<Option<Vec<Item>>>,
+    /// Slices currently in the window.
+    slices: RefCell<Vec<SliceView>>,
     /// Id of the item open for styling.
     styled: Cell<Option<u64>>,
     /// Id of the item a native dialog is open for.
@@ -94,12 +97,22 @@ impl App {
             return;
         };
         let wheel = self.wheel.borrow().clone();
+        let now = self.now();
+        self.view.borrow_mut().sync(&wheel, now);
+        let view = self.view.borrow().clone();
+        let slices = slice_views(&view, now);
+        if *self.slices.borrow() != slices {
+            self.slices.replace(slices.clone());
+            window.set_slices(ModelRc::new(VecModel::from(slices)));
+        }
         if self.shown.borrow().as_deref() != Some(wheel.items()) {
             self.shown.replace(Some(wheel.items().to_vec()));
             show_items(&window, &wheel);
             window.invoke_rows_replaced();
         }
-        let now = self.now();
+        window.set_moving(view.is_moving(now));
+        window.set_rest_angle(view.angle(&wheel, now) as f32);
+        window.set_winner_path(winner_path(&view, &wheel, now));
         show_state(&window, &wheel, now);
         self.show_style(&window, &wheel);
         self.schedule(&wheel, now);
@@ -145,7 +158,11 @@ impl App {
     }
 
     fn schedule(self: &Rc<Self>, wheel: &SpinWheel, now: Duration) {
-        let next = [wheel.next_update(now), wheel.next_celebration_change(now)];
+        let next = [
+            wheel.next_update(now),
+            wheel.next_celebration_change(now),
+            self.view.borrow().next_change(now),
+        ];
         let Some(delay) = next.into_iter().flatten().min() else {
             self.timer.stop();
             return;
@@ -204,26 +221,34 @@ fn item_view(item: &Item) -> ItemView {
 
 fn show_items(window: &AppWindow, wheel: &SpinWheel) {
     let items: Vec<ItemView> = wheel.items().iter().map(item_view).collect();
-    let slices: Vec<SliceView> = wheel
-        .slices()
-        .iter()
-        .map(|s| {
-            let item = &wheel.items()[s.item];
-            let mid = if s.sweep >= 360.0 { 0.0 } else { s.mid() };
-            SliceView {
-                path: path::slice_path(s, PATH_RADIUS).into(),
-                mid: mid as f32,
-                sweep: s.sweep as f32,
-                item: item_view(item),
-            }
-        })
-        .collect();
     window.set_items(ModelRc::new(VecModel::from(items)));
-    window.set_slices(ModelRc::new(VecModel::from(slices)));
+}
+
+fn slice_views(view: &WheelView, now: Duration) -> Vec<SliceView> {
+    view.slices(now).iter().map(slice_view).collect()
+}
+
+fn slice_view(slice: &ShownSlice) -> SliceView {
+    SliceView {
+        path: path::slice_path(slice.start, slice.sweep, PATH_RADIUS).into(),
+        mid: slice.label as f32,
+        sweep: slice.sweep as f32,
+        item: item_view(slice.item),
+    }
+}
+
+/// Outline of the winning slice, empty when there is none.
+fn winner_path(view: &WheelView, wheel: &SpinWheel, now: Duration) -> SharedString {
+    let id = wheel.winner_index().and_then(|i| wheel.item_id(i));
+    let slices = view.slices(now);
+    let slice = slices.iter().find(|s| Some(s.id) == id);
+    slice
+        .map(|s| path::slice_path(s.start, s.sweep, PATH_RADIUS))
+        .unwrap_or_default()
+        .into()
 }
 
 fn show_state(window: &AppWindow, wheel: &SpinWheel, now: Duration) {
-    window.set_rest_angle(wheel.angle(now) as f32);
     window.set_can_spin(wheel.can_spin());
     window.set_can_edit(wheel.can_edit());
     window.set_spinning(wheel.state() == SpinState::Spinning);
@@ -255,15 +280,6 @@ fn show_state(window: &AppWindow, wheel: &SpinWheel, now: Duration) {
     window.set_celebrating(wheel.is_celebrating(now));
     window.set_effect_colors(ModelRc::new(VecModel::from(effect_colors(wheel, now))));
     window.set_animating(wheel.is_animating(now));
-    let slice = wheel
-        .winner_index()
-        .and_then(|winner| wheel.slices().into_iter().find(|s| s.item == winner));
-    window.set_winner_path(
-        slice
-            .map(|s| path::slice_path(&s, PATH_RADIUS))
-            .unwrap_or_default()
-            .into(),
-    );
     window.set_result(match wheel.winner_status() {
         None => ResultKind::None,
         Some(WinnerStatus::Kept) => ResultKind::Kept,
@@ -319,11 +335,14 @@ fn create() -> Result<(AppWindow, Rc<App>), slint::PlatformError> {
     let window = AppWindow::new()?;
     window.set_version(VERSION.into());
 
+    let wheel = SpinWheel::with_names(SAMPLES);
     let app = Rc::new(App {
-        wheel: RefCell::new(SpinWheel::with_names(SAMPLES)),
+        view: RefCell::new(WheelView::new(&wheel, Duration::ZERO)),
+        wheel: RefCell::new(wheel),
         clock: Instant::now(),
         timer: Timer::default(),
         shown: RefCell::new(None),
+        slices: RefCell::default(),
         styled: Cell::new(None),
         dialog: Cell::new(None),
         window: window.as_weak(),
@@ -331,7 +350,16 @@ fn create() -> Result<(AppWindow, Rc<App>), slint::PlatformError> {
     APP.set(Rc::downgrade(&app));
 
     let a = app.clone();
-    window.on_frame_angle(move |_| a.wheel.borrow().angle(a.now()) as f32);
+    window.on_frame_angle(move |_| a.view.borrow().angle(&a.wheel.borrow(), a.now()) as f32);
+    let a = app.clone();
+    window.on_frame_slice(move |index, _| {
+        let view = a.view.borrow();
+        let slices = view.slices(a.now());
+        let slice = usize::try_from(index).ok().and_then(|i| slices.get(i));
+        slice.map(slice_view).unwrap_or_default()
+    });
+    let a = app.clone();
+    window.on_frame_winner_path(move |_| winner_path(&a.view.borrow(), &a.wheel.borrow(), a.now()));
     let a = app.clone();
     window.on_big_scale(move |_| {
         let wheel = a.wheel.borrow();
@@ -629,6 +657,24 @@ mod tests {
                 .window()
                 .dispatch_event(WindowEvent::KeyReleased { text });
         }
+    }
+
+    #[test]
+    fn slices_move_and_come_to_rest() {
+        let (window, app) = open();
+        assert!(!window.get_moving());
+        app.act(|wheel, _| wheel.remove_item(0));
+        assert!(window.get_moving());
+        assert_eq!(window.get_slices().row_count(), 8);
+        std::thread::sleep(Duration::from_millis(150));
+        let shown = |index| window.invoke_frame_slice(index, 0).sweep;
+        let sweep = shown(0);
+        assert!(sweep > 0.0 && sweep < 45.0 && shown(1) > 45.0, "{sweep}");
+        std::thread::sleep(Duration::from_millis(300));
+        i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(500));
+        assert!(!window.get_moving());
+        assert_eq!(window.get_slices().row_count(), 7);
+        assert!(!app.timer.running());
     }
 
     #[test]

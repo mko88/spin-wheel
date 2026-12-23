@@ -1,6 +1,6 @@
 //! Spin-the-wheel behaviour and state, independent of any UI.
 //!
-//! [`SpinWheel`] is the entry point. The caller supplies time as a monotonic
+//! [`SpinWheel`] is the entry point, [`WheelView`] tells what to draw. The caller supplies time as a monotonic
 //! `now` (any origin) and randomness as a `seed`.
 //!
 //! Angles are degrees, clockwise; 0 is the pointer.
@@ -23,6 +23,7 @@ mod effect;
 mod geometry;
 mod item;
 mod spin;
+mod view;
 mod wheel;
 
 pub use celebration::{BigResult, POP_DURATION, WinEffect, WinLook};
@@ -34,4 +35,5 @@ pub use effect::{
 pub use geometry::Slice;
 pub use item::{Font, Item, MAX_WEIGHT, MIN_WEIGHT, is_valid_name};
 pub use spin::SPIN_DURATION;
+pub use view::{RESIZE_DURATION, ShownSlice, WheelView};
 pub use wheel::{AddError, AfterWin, REMOVAL_DELAY, SpinState, SpinWheel, WinnerStatus};

@@ -32,6 +32,8 @@ The UI must be replaceable without rewriting logic.
 - Celebration timing is separate: `next_celebration_change(now)` says when the UI
   must redraw, `is_animating(now)` whether it needs continuous frames. Nothing
   redraws when idle.
+- `WheelView` gives the slices and angle to draw while slices move to new places.
+  The UI calls `sync` after every change. `SpinWheel` itself changes at once.
 - Effects have hard caps (`MAX_PARTICLES`, `MAX_LAYERS`); the UI draws one path
   per layer.
 - Core must compile for `wasm32-unknown-unknown`; `-Full` checks it.

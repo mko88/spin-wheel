@@ -20,8 +20,9 @@ the app shows an error message and closes.
   - **Ask**: **Keep** and **Remove** appear with the winner. Spinning again
     without answering keeps the item.
   - **Keep item**: the item stays.
-  - **Remove item**: the item is removed after 1.5 seconds, or as soon as you
-    spin again.
+  - **Remove item**: the item is removed when the big result closes: when you
+    close it, when you spin again, or by itself after 4 seconds. With **Big
+    result** off it is removed after 1.5 seconds.
 - **Effect** (in Settings): **Confetti**, **Fireworks**, **Light rays**,
   **Random** (one of the three each time) or **None**. **Amount** makes it
   subtle, normal or lots. Effects last 4 seconds.
@@ -52,6 +53,8 @@ the app shows an error message and closes.
 - An item with an automatic colour may change colour when others change, so
   that touching slices differ. A colour you picked never changes; two of them
   may match side by side.
+- When items come or go, the slices slide to their new places. You can spin
+  without waiting for that.
 - Items cannot be changed, styled, restored or reset while the wheel is spinning.
 - Adding an item, or removing one with **×**, clears the shown result. If the
   winner is about to be removed, it is removed at once.

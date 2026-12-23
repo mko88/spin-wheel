@@ -352,6 +352,7 @@ export component AppWindow inherits Window {
     in property <[ItemView]> items;
     in property <[SliceView]> slices;
     in property <float> rest-angle;
+    in property <bool> moving;
     in property <bool> spinning;
     in property <bool> can-spin;
     in property <bool> can-edit: true;
@@ -385,6 +386,8 @@ export component AppWindow inherits Window {
     in property <string> winner-path;
 
     pure callback frame-angle(duration) -> float;
+    pure callback frame-slice(int, duration) -> SliceView;
+    pure callback frame-winner-path(duration) -> string;
     pure callback is-valid-name(string) -> bool;
     callback spin();
     callback add-item(string) -> bool;
@@ -576,10 +579,14 @@ export component AppWindow inherits Window {
                     spacing: 12px;
                     wheel := Wheel {
                         slices: root.slices;
-                        rotation: (root.spinning ? root.frame-angle(animation-tick()) : root.rest-angle) * 1deg;
+                        rotation: (root.spinning || root.moving ? root.frame-angle(animation-tick()) : root.rest-angle) * 1deg;
+                        moving: root.moving;
+                        frame-slice(index, tick) => {
+                            root.frame-slice(index, tick)
+                        }
                         spinning: root.spinning;
                         can-spin: root.can-spin;
-                        winner-path: root.winner-path;
+                        winner-path: root.moving ? root.frame-winner-path(animation-tick()) : root.winner-path;
                         spin => {
                             root.start-spin();
                         }

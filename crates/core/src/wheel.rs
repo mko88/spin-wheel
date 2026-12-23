@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use crate::celebration::{BigResult, Celebration, Preview, WinLook};
 use crate::color::{Color, PALETTE, next_color};
-use crate::effect::Effect;
+use crate::effect::{EFFECT_DURATION, Effect};
 use crate::geometry::{Slice, normalize, slices};
 use crate::item::{Font, Item, is_valid_name};
 use crate::spin::{SpinPlan, plan_spin};
@@ -31,7 +31,8 @@ pub enum AfterWin {
     #[default]
     Ask,
     Keep,
-    /// Remove it once [`REMOVAL_DELAY`] has passed.
+    /// Remove it when the big result closes, by itself after
+    /// [`EFFECT_DURATION`]. Without a big result, after [`REMOVAL_DELAY`].
     Remove,
 }
 
@@ -45,7 +46,7 @@ pub enum WinnerStatus {
     Removed,
 }
 
-/// Time between a win and the automatic removal.
+/// Time between a win without a big result and the automatic removal.
 pub const REMOVAL_DELAY: Duration = Duration::from_millis(1500);
 
 #[derive(Clone, Debug)]
@@ -103,7 +104,7 @@ struct Undone {
 /// [`WinLook`]. It never holds anything up. A new spin, an answer, adding or
 /// removing an item by hand and [`dismiss`](Self::dismiss) end it. Undo, redo
 /// and reset do too, unless a question is open. Closing the big result with a
-/// question open keeps the winner.
+/// question open keeps the winner; with a removal pending it removes it.
 #[derive(Clone, Debug)]
 pub struct SpinWheel {
     items: Vec<Item>,
@@ -485,6 +486,7 @@ impl SpinWheel {
             *status = WinnerStatus::Removed;
             *settled = true;
         }
+        self.celebration.take_if(|c| c.has_big_result());
         self.take(removing, true).is_some()
     }
 
@@ -506,6 +508,9 @@ impl SpinWheel {
             && *winner == id
         {
             shown.clone_from(&item);
+            // The slice closes at the pointer.
+            let next = self.slices().into_iter().find(|s| s.item >= index);
+            self.rotation = normalize(-next.map_or(0.0, |s| s.start));
         }
         self.removals.push(Removal {
             id,
@@ -631,7 +636,13 @@ impl SpinWheel {
                 status: WinnerStatus::Removing,
                 since,
                 ..
-            } => since + REMOVAL_DELAY,
+            } => {
+                let big = self
+                    .celebration
+                    .as_ref()
+                    .is_some_and(|c| c.has_big_result());
+                since + if big { EFFECT_DURATION } else { REMOVAL_DELAY }
+            }
             _ => return None,
         };
         Some(due.saturating_sub(now))
@@ -687,8 +698,8 @@ impl SpinWheel {
     }
 
     /// Closes the preview, or else the big result and effect. Closing a big
-    /// result answers an open question with "keep". False when nothing was
-    /// showing.
+    /// result answers an open question with "keep" and carries out a pending
+    /// removal. False when nothing was showing.
     pub fn dismiss(&mut self, now: Duration) -> bool {
         let showing = self.is_celebrating(now);
         if self.preview.take().is_some_and(|p| p.is_showing(now)) {
@@ -696,6 +707,7 @@ impl SpinWheel {
         }
         if self.celebration.take().is_some_and(|c| c.has_big_result()) {
             self.answer(WinnerStatus::Kept);
+            self.finish_removal();
         }
         showing
     }
@@ -708,6 +720,14 @@ impl SpinWheel {
     fn showing(&self, now: Duration) -> Option<&Celebration> {
         let preview = self.preview.as_ref().filter(|p| p.is_showing(now));
         preview.or(self.celebration.as_ref())
+    }
+
+    /// The winner, on the wheel or not, and the pointer's place in its slice.
+    pub(crate) fn pointer_on_winner(&self) -> Option<(u64, f64)> {
+        match self.phase {
+            Phase::Finished { id, within, .. } => Some((id, within)),
+            _ => None,
+        }
     }
 
     /// Whether the result shown was announced by a big result, which then also
@@ -814,7 +834,6 @@ impl From<AfterWin> for WinnerStatus {
 mod tests {
     use super::*;
     use crate::celebration::WinEffect;
-    use crate::effect::EFFECT_DURATION;
     use crate::geometry::slice_at;
 
     const T0: Duration = Duration::from_secs(1000);
@@ -1007,7 +1026,7 @@ mod tests {
             ]
         };
         for mode in [AfterWin::Ask, AfterWin::Keep, AfterWin::Remove] {
-            let mut w = wheel(mode);
+            let mut w = big_wheel(mode);
             let length = w.start_spin(T0, 1).unwrap();
             let before = w.items().to_vec();
             assert_eq!(style(&mut w, 0), [false; 4]);
@@ -1019,7 +1038,7 @@ mod tests {
             assert_eq!(style(&mut w, id), [true; 4]);
             assert_eq!((w.winner_status(), w.angle(end)), (status, angle));
             assert_eq!(w.big_result(end).unwrap().item.color, PALETTE[4]);
-            assert_eq!(w.update(end + REMOVAL_DELAY), mode == AfterWin::Remove);
+            assert_eq!(w.update(end + EFFECT_DURATION), mode == AfterWin::Remove);
             if mode == AfterWin::Remove {
                 assert_eq!(w.item_index(id), None);
                 assert_eq!(style(&mut w, id), [false; 4]);
@@ -1141,9 +1160,19 @@ mod tests {
         (w.winner().unwrap().name.clone(), end)
     }
 
-    fn wheel(mode: AfterWin) -> SpinWheel {
+    fn big_wheel(mode: AfterWin) -> SpinWheel {
         let mut w = SpinWheel::with_names(["a", "b", "c", "d"]);
         w.set_after_win(mode, T0);
+        w
+    }
+
+    /// Without a big result.
+    fn wheel(mode: AfterWin) -> SpinWheel {
+        let mut w = big_wheel(mode);
+        w.set_win_look(WinLook {
+            big_result: false,
+            ..WinLook::default()
+        });
         w
     }
 
@@ -1237,7 +1266,7 @@ mod tests {
         assert!(!w.can_spin());
         assert_eq!(w.start_spin(end, 2), None);
         assert_eq!(w.winner_status(), Some(WinnerStatus::Removing));
-        assert!(w.update(end + REMOVAL_DELAY));
+        assert!(w.update(end + EFFECT_DURATION));
         assert!(w.items().is_empty() && !w.can_spin());
         assert_eq!(w.winner().unwrap().name, "only");
         assert_eq!(w.undo().unwrap().name, "only");
@@ -1414,7 +1443,7 @@ mod tests {
 
     #[test]
     fn redo_leaves_an_open_question() {
-        let mut w = wheel(AfterWin::Ask);
+        let mut w = big_wheel(AfterWin::Ask);
         w.remove_item(0).unwrap();
         let (name, end) = win(&mut w, T0, 1);
         w.undo().unwrap();
@@ -1576,7 +1605,7 @@ mod tests {
 
     #[test]
     fn win_starts_the_celebration() {
-        let mut w = wheel(AfterWin::Keep);
+        let mut w = big_wheel(AfterWin::Keep);
         assert!(!w.is_celebrating(T0));
         let length = w.start_spin(T0, 1).unwrap();
         assert!(!w.is_celebrating(T0 + length));
@@ -1596,7 +1625,7 @@ mod tests {
 
     #[test]
     fn closing_the_big_result_keeps_the_item() {
-        let mut w = wheel(AfterWin::Ask);
+        let mut w = big_wheel(AfterWin::Ask);
         let (_, end) = win(&mut w, T0, 1);
         assert!(w.is_big_win());
         assert!(w.dismiss(end));
@@ -1619,7 +1648,7 @@ mod tests {
 
     #[test]
     fn a_preview_leaves_the_big_result_open() {
-        let mut w = wheel(AfterWin::Ask);
+        let mut w = big_wheel(AfterWin::Ask);
         let (name, end) = win(&mut w, T0, 1);
         let later = end + EFFECT_DURATION / 2;
         for dismiss in [true, false] {
@@ -1644,18 +1673,51 @@ mod tests {
     }
 
     #[test]
-    fn dismissing_leaves_the_removal_alone() {
-        for dismiss in [true, false] {
-            let mut w = wheel(AfterWin::Remove);
-            let (name, end) = win(&mut w, T0, 1);
-            if dismiss {
-                w.dismiss(end);
-            }
-            assert!(!w.update(end + REMOVAL_DELAY - TICK));
-            assert!(w.update(end + REMOVAL_DELAY));
-            let big = w.big_result(end + REMOVAL_DELAY);
-            assert_eq!(big.map(|b| b.item.name.clone()), (!dismiss).then_some(name));
-        }
+    fn automatic_removal_waits_for_the_big_result() {
+        let mut w = big_wheel(AfterWin::Remove);
+        let (_, end) = win(&mut w, T0, 1);
+        let closes = end + EFFECT_DURATION;
+        assert_eq!(w.next_update(end), Some(EFFECT_DURATION));
+        assert!(!w.update(closes - TICK));
+        assert!(w.big_result(closes - TICK).is_some());
+        assert!(w.update(closes));
+        assert!(w.big_result(closes).is_none());
+        assert_eq!(w.winner_status(), Some(WinnerStatus::Removed));
+
+        let (_, end) = win(&mut w, closes, 2);
+        assert!(w.dismiss(end));
+        assert_eq!(w.winner_status(), Some(WinnerStatus::Removed));
+        assert_eq!(w.items().len(), 2);
+        assert_eq!(w.next_update(end), None);
+
+        win(&mut w, end, 3);
+        w.start_spin(end, 4).unwrap();
+        assert_eq!(w.items().len(), 1);
+    }
+
+    #[test]
+    fn changing_to_remove_gives_the_big_result_its_full_time() {
+        let mut w = big_wheel(AfterWin::Keep);
+        let (_, end) = win(&mut w, T0, 1);
+        let later = end + EFFECT_DURATION * 5;
+        w.set_after_win(AfterWin::Remove, later);
+        assert_eq!(w.next_update(later), Some(EFFECT_DURATION));
+        w.set_after_win(AfterWin::Keep, later);
+        assert!(w.dismiss(later));
+        w.set_after_win(AfterWin::Remove, later);
+        assert_eq!(w.next_update(later), Some(REMOVAL_DELAY));
+    }
+
+    #[test]
+    fn without_a_big_result_the_effect_outlives_the_removal() {
+        let mut w = wheel(AfterWin::Remove);
+        let (_, end) = win(&mut w, T0, 1);
+        assert!(!w.update(end + REMOVAL_DELAY - TICK));
+        assert!(w.update(end + REMOVAL_DELAY));
+        assert!(w.effect(end + REMOVAL_DELAY).is_some());
+        let (_, end) = win(&mut w, end + REMOVAL_DELAY, 2);
+        assert!(w.dismiss(end));
+        assert_eq!(w.winner_status(), Some(WinnerStatus::Removing));
     }
 
     #[test]
@@ -1668,7 +1730,7 @@ mod tests {
             |w, _| assert!(w.remove_item(0).is_some()),
         ];
         for step in moves {
-            let mut w = wheel(AfterWin::Ask);
+            let mut w = big_wheel(AfterWin::Ask);
             let (_, end) = win(&mut w, T0, 1);
             assert!(w.can_spin() && w.is_celebrating(end));
             step(&mut w, end);
@@ -1678,7 +1740,7 @@ mod tests {
 
     #[test]
     fn look_applies_from_the_next_win_or_preview() {
-        let mut w = wheel(AfterWin::Keep);
+        let mut w = big_wheel(AfterWin::Keep);
         let (_, end) = win(&mut w, T0, 1);
         let plain = WinLook {
             effect: WinEffect::None,
@@ -1697,7 +1759,7 @@ mod tests {
     #[test]
     fn preview_follows_the_item() {
         for spin in [false, true] {
-            let mut w = wheel(AfterWin::Remove);
+            let mut w = big_wheel(AfterWin::Remove);
             let mut now = T0;
             if spin {
                 now = win(&mut w, T0, 1).1;
@@ -1712,7 +1774,7 @@ mod tests {
             assert_eq!(shown(&w).color, PALETTE[9]);
             if spin {
                 let styled = shown(&w);
-                assert!(w.update(now + REMOVAL_DELAY));
+                assert!(w.update(now + EFFECT_DURATION));
                 assert_eq!(shown(&w), styled);
             }
         }
@@ -1720,7 +1782,7 @@ mod tests {
 
     #[test]
     fn spins_give_different_effects() {
-        let mut w = wheel(AfterWin::Keep);
+        let mut w = big_wheel(AfterWin::Keep);
         w.set_win_look(WinLook {
             effect: WinEffect::Random,
             ..WinLook::default()
@@ -1751,7 +1813,7 @@ mod tests {
         assert_eq!(w.big_result(T0).unwrap().item.name, "Winner");
         assert_eq!(w.state(), SpinState::Idle);
 
-        let mut w = wheel(AfterWin::Ask);
+        let mut w = big_wheel(AfterWin::Ask);
         assert!(w.preview_win(T0, 1));
         assert_eq!(w.big_result(T0).unwrap().item.name, "a");
         let (name, end) = win(&mut w, T0, 1);
@@ -1782,7 +1844,7 @@ mod tests {
                 w.set_after_win(AfterWin::Remove, T0);
                 let mut now = T0;
                 for i in 0..3 {
-                    now = win(&mut w, now, seed + i).1 + REMOVAL_DELAY;
+                    now = win(&mut w, now, seed + i).1 + EFFECT_DURATION;
                     assert!(w.update(now));
                 }
                 let (name, end) = win(&mut w, now, seed + 3);
@@ -1954,6 +2016,10 @@ mod tests {
                         ledger.remove(id, false);
                     }
                     3..=5 => {
+                        w.set_win_look(WinLook {
+                            big_result: random.bool(),
+                            ..WinLook::default()
+                        });
                         if let Some(length) = w.start_spin(now, random.u64(..)) {
                             ledger.settle();
                             assert_eq!((w.undo(), w.reset()), (None, false));
@@ -1967,7 +2033,7 @@ mod tests {
                         }
                     }
                     6 => {
-                        now += REMOVAL_DELAY;
+                        now += EFFECT_DURATION;
                         w.update(now);
                         if ledger.pending.is_some() {
                             ledger.settle();
@@ -2037,8 +2103,8 @@ mod tests {
                     17 => {
                         let closes = w.big_result(now).is_some();
                         w.dismiss(now);
-                        if closes && w.after_win() == AfterWin::Ask {
-                            ledger.open = None;
+                        if closes && w.after_win() != AfterWin::Keep {
+                            ledger.settle();
                         }
                     }
                     12.. if !w.items().is_empty() => {
