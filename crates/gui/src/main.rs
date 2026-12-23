@@ -13,7 +13,10 @@ use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant};
 
 use raw_window_handle::HasWindowHandle;
-use slint::{ComponentHandle, ModelRc, SharedString, Timer, TimerMode, VecModel};
+use slint::{
+    ComponentHandle, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, Timer, TimerMode,
+    VecModel,
+};
 use spin_wheel_core::{
     AfterWin, Amount, Color, Font, Item, PALETTE, ShownSlice, SpinState, SpinWheel, Stage,
     WheelView, WinEffect, WinLook, WinnerStatus, is_valid_name,
@@ -24,6 +27,8 @@ use store::{Saver, Settled, Stored};
 slint::include_modules!();
 
 const VERSION: &str = env!("SPIN_WHEEL_VERSION");
+/// Limit for the image of an effect made of light, a quarter of 1920 x 1080.
+const MAX_LIGHT_PIXELS: f32 = 960.0 * 540.0;
 /// Half the viewbox size of the slice paths in wheel.slint.
 const PATH_RADIUS: f64 = 100.0;
 /// Entries of the "Effect" list.
@@ -380,6 +385,7 @@ fn show_state(window: &AppWindow, wheel: &SpinWheel, now: Duration) {
     window.set_big_win(wheel.is_big_win());
     window.set_celebrating(wheel.is_celebrating(now));
     window.set_effect_colors(ModelRc::new(VecModel::from(effect_colors(wheel, now))));
+    window.set_effect_is_light(wheel.effect(now).is_some_and(|(e, _)| e.is_light()));
     window.set_animating(wheel.is_animating(now));
     window.set_result(match wheel.winner_status() {
         None => ResultKind::None,
@@ -397,6 +403,33 @@ fn effect_colors(wheel: &SpinWheel, now: Duration) -> Vec<slint::Color> {
         .iter()
         .map(|l| to_slint(l.color).with_alpha(l.opacity as f32))
         .collect()
+}
+
+/// The current frame of an effect made of light, at half the resolution of the
+/// screen or less.
+fn light_image(
+    wheel: &SpinWheel,
+    now: Duration,
+    (width, height, center_y): (f32, f32, f32),
+    scale: f32,
+) -> slint::Image {
+    let Some((effect, elapsed)) = wheel.effect(now).filter(|(e, _)| e.is_light()) else {
+        return slint::Image::default();
+    };
+    if width < 1.0 || height < 1.0 {
+        return slint::Image::default();
+    }
+    let most = (MAX_LIGHT_PIXELS / (width * height)).sqrt();
+    let scale = most.min(scale / 2.0);
+    let (columns, rows) = ((width * scale).ceil(), (height * scale).ceil());
+    let aspect = f64::from(width / height);
+    let stage = Stage {
+        aspect,
+        center: (aspect / 2.0, f64::from(center_y / height)),
+    };
+    let mut pixels = SharedPixelBuffer::<Rgba8Pixel>::new(columns as u32, rows as u32);
+    effect.draw_light(elapsed, stage, columns as usize, pixels.make_mut_bytes());
+    slint::Image::from_rgba8_premultiplied(pixels)
 }
 
 fn labels<T>(entries: &[(T, &str)]) -> ModelRc<SharedString> {
@@ -514,6 +547,20 @@ fn create(
         };
         let particles = effect.particles(layer, elapsed, stage);
         path::particle_path(&particles, height.into()).into()
+    });
+    let a = app.clone();
+    window.on_effect_opacity(move |_| {
+        let wheel = a.wheel.borrow();
+        let effect = wheel.effect(a.now());
+        effect.map_or(0.0, |(effect, elapsed)| effect.opacity(elapsed) as f32)
+    });
+    let a = app.clone();
+    window.on_effect_light(move |_, width, height, center_y| {
+        let scale = a
+            .window
+            .upgrade()
+            .map_or(1.0, |w| w.window().scale_factor());
+        light_image(&a.wheel.borrow(), a.now(), (width, height, center_y), scale)
     });
     window.on_is_valid_name(|name| is_valid_name(&name));
     let a = app.clone();
@@ -651,7 +698,9 @@ mod tests {
 
     use i_slint_core::accessibility::AccessibleStringProperty;
     use i_slint_core::item_tree::{ItemRc, ItemTreeVTable, ParentItemTraversalMode};
-    use i_slint_core::items::{Clip, ComplexText, ItemVTable, Path as PathItem, SimpleText};
+    use i_slint_core::items::{
+        Clip, ComplexText, ImageItem, ItemVTable, Path as PathItem, SimpleText,
+    };
     use i_slint_core::window::WindowInner;
     use slint::Model;
     use slint::platform::{Key, WindowEvent};
@@ -792,9 +841,35 @@ mod tests {
             .count()
     }
 
+    fn assert_covers_the_wheel(window: &AppWindow, item: &ItemRc) {
+        let size = item.geometry().size;
+        assert!(size.width >= window.get_wheel_width() && size.width > 300.0);
+        assert!(size.height >= window.get_wheel_height() && size.height > 300.0);
+        let parent = item
+            .parent_item(ParentItemTraversalMode::StopAtPopups)
+            .unwrap();
+        assert!(parent.downcast::<Clip>().is_some());
+        assert_eq!(parent.geometry().size, size);
+        assert!(item.is_visible());
+    }
+
+    /// Paths of the effect: not slices or the pointer.
+    fn effect_paths(window: &AppWindow) -> Vec<(ItemRc, VRcMapped<ItemTreeVTable, PathItem>)> {
+        let mut paths = all::<PathItem>(window);
+        paths.retain(|(_, p)| ![200.0, 38.0].contains(&p.as_pin_ref().viewbox_width()));
+        paths
+    }
+
+    /// Images of the effect: not the icons of the widgets.
+    fn effect_images(window: &AppWindow) -> Vec<(ItemRc, VRcMapped<ItemTreeVTable, ImageItem>)> {
+        let mut images = all::<ImageItem>(window);
+        images.retain(|(item, _)| item.geometry().size.width > 100.0);
+        images
+    }
+
     #[test]
     fn effects_are_drawn_over_the_whole_wheel() {
-        for (effect, layers) in [(1, 8), (2, 8), (3, 2)] {
+        for (effect, layers) in [(1, 16), (2, 0), (3, 2)] {
             for preview in [false, true] {
                 let (window, app) = open();
                 window.invoke_win_look_changed(effect, 5, true);
@@ -803,35 +878,98 @@ mod tests {
                 } else {
                     win(&app, AfterWin::Ask);
                 }
-                std::thread::sleep(Duration::from_millis(600));
+                std::thread::sleep(Duration::from_millis(800));
                 settle();
-                let paths: Vec<_> = all::<PathItem>(&window)
-                    .into_iter()
-                    // Not slices or the pointer.
-                    .filter(|(_, p)| ![200.0, 38.0].contains(&p.as_pin_ref().viewbox_width()))
-                    .collect();
+                let paths = effect_paths(&window);
                 assert_eq!(paths.len(), layers);
-                let mut drawn = 0;
                 for (item, path) in &paths {
-                    let size = item.geometry().size;
-                    assert!(size.width >= window.get_wheel_width() && size.width > 300.0);
-                    assert!(size.height >= window.get_wheel_height() && size.height > 300.0);
-                    let parent = item
-                        .parent_item(ParentItemTraversalMode::StopAtPopups)
-                        .unwrap();
-                    assert!(parent.downcast::<Clip>().is_some());
-                    assert_eq!(parent.geometry().size, size);
-                    assert!(item.is_visible());
+                    assert_covers_the_wheel(&window, item);
                     let events = path.as_pin_ref().fitted_path_events(item);
-                    drawn += usize::from(events.is_some_and(|(_, e)| e.iter().count() > 0));
+                    assert!(events.is_some_and(|(_, e)| e.iter().count() > 0));
+                    assert!(path.as_pin_ref().fill().color().alpha() > 100);
                 }
-                // One firework burst, and so one colour, at this moment.
-                assert!(
-                    drawn >= if effect == 2 { 1 } else { layers },
-                    "{effect} {drawn}"
-                );
+                let images = effect_images(&window);
+                assert_eq!(images.len(), usize::from(effect == 2));
+                for (item, image) in &images {
+                    assert_covers_the_wheel(&window, item);
+                    let picture = image.as_pin_ref().source();
+                    let pixels = picture.to_rgba8_premultiplied().unwrap();
+                    // Half the size, light and all.
+                    let half = item.geometry().size.width / 2.0;
+                    assert!((pixels.width() as f32 - half).abs() < 2.0);
+                    let lit = |p: &&Rgba8Pixel| p.r.max(p.g).max(p.b) > 100;
+                    assert!(pixels.as_slice().iter().filter(lit).count() > 30);
+                    let adds = |p: &&Rgba8Pixel| p.r.max(p.g).max(p.b) > p.a;
+                    assert!(pixels.as_slice().iter().filter(adds).count() > 30);
+                }
+                app.act(|wheel, now| wheel.dismiss(now));
+                settle();
+                assert!(!window.get_animating());
+                assert!(effect_paths(&window).is_empty());
+                assert!(effect_images(&window).is_empty());
             }
         }
+    }
+
+    #[test]
+    fn effects_follow_the_clock_and_fade_out() {
+        for effect in [1, 2] {
+            let (window, app) = open();
+            window.invoke_win_look_changed(effect, 5, true);
+            let started_ago = |ms| {
+                let ago = Duration::from_millis(ms);
+                assert!(app.act(|wheel, now| wheel.preview_win(now - ago, 1)));
+                settle();
+            };
+            if effect == 1 {
+                started_ago(3800);
+                for (_, path) in effect_paths(&window) {
+                    assert!(path.as_pin_ref().fill().color().alpha() < 120);
+                }
+            } else {
+                let picture = || {
+                    let (_, image) = effect_images(&window).remove(0);
+                    let source = image.as_pin_ref().source();
+                    source.to_rgba8_premultiplied().unwrap()
+                };
+                started_ago(900);
+                let before = picture();
+                std::thread::sleep(Duration::from_millis(50));
+                settle();
+                assert!(before.as_slice() != picture().as_slice());
+            }
+        }
+    }
+
+    #[test]
+    fn the_light_image_has_a_limit() {
+        let mut wheel = SpinWheel::with_names(["a"]);
+        wheel.set_win_look(WinLook {
+            effect: WinEffect::Fireworks,
+            ..WinLook::default()
+        });
+        let now = Duration::from_secs(1);
+        let size = |width, height, scale| {
+            light_image(&wheel, now, (width, height, height / 2.0), scale).size()
+        };
+        assert_eq!(size(600.0, 400.0, 1.0), slint::Image::default().size());
+        assert!(wheel.preview_win(Duration::ZERO, 1));
+        let size = |width, height, scale| {
+            let size = light_image(&wheel, now, (width, height, height / 2.0), scale).size();
+            (size.width, size.height)
+        };
+        assert_eq!(size(600.0, 400.0, 1.0), (300, 200));
+        assert_eq!(size(600.0, 400.0, 1.5), (450, 300));
+        for (width, height, scale) in [
+            (1920.0, 1080.0, 1.0),
+            (1920.0, 1080.0, 2.0),
+            (5000.0, 900.0, 3.0),
+        ] {
+            let (columns, rows) = size(width, height, scale);
+            assert!((columns * rows) as f32 <= MAX_LIGHT_PIXELS * 1.01);
+            assert!((columns as f32 / rows as f32 - width / height).abs() < 0.03);
+        }
+        assert_eq!(size(0.0, 0.0, 1.0), (0, 0));
     }
 
     /// Screen reader labels of the visible texts that start with `start`,

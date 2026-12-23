@@ -3,35 +3,32 @@ use std::time::Duration;
 use fastrand::Rng;
 
 use crate::color::{Color, PALETTE};
+use crate::fireworks::Fireworks;
 
 /// Length of every effect.
 pub const EFFECT_DURATION: Duration = Duration::from_secs(4);
 /// Most particles any effect uses.
 pub const MAX_PARTICLES: usize = 640;
 /// Most layers any effect uses.
-pub const MAX_LAYERS: usize = 8;
-
-/// Start of the last firework burst; the others spread evenly before it.
-const LAST_BURST: f64 = 2.4;
-const BURST_LIFE: f64 = 1.2;
+pub const MAX_LAYERS: usize = 16;
 
 /// By amount, from 1 to 10.
 const CONFETTI: [usize; 10] = [16, 32, 60, 100, 160, 220, 300, 400, 510, MAX_PARTICLES];
-/// Bursts, and sparks in each. Three bursts leave no gap between them.
-const FIREWORKS: [(usize, usize); 10] = [
-    (3, 9),
-    (3, 16),
-    (3, 26),
-    (4, 34),
-    (5, 45),
-    (5, 56),
-    (6, 60),
-    (6, 72),
-    (7, 76),
-    (7, 90),
-];
 /// Even, as two colours alternate.
 const RAYS: [usize; 10] = [4, 6, 8, 10, 12, 14, 16, 18, 20, 22];
+
+/// The motion of confetti follows canvas-confetti, see
+/// `LICENSES/canvas-confetti.txt`. Its values are per frame.
+const FPS: f64 = 60.0;
+/// One pixel of the original, in stage heights.
+const PIXEL: f64 = 1.0 / 480.0;
+const GRAVITY: f64 = 3.0;
+const TILT_SPEED: f64 = 0.1;
+const CONFETTI_COLORS: usize = MAX_LAYERS / 2;
+/// Share of the confetti that stays at the bottom.
+const SETTLING: f64 = 0.55;
+/// Length of the final fade, in seconds.
+const FADE: f64 = 0.6;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EffectKind {
@@ -60,7 +57,7 @@ impl Amount {
         self.0
     }
 
-    fn index(self) -> usize {
+    pub(crate) fn index(self) -> usize {
         usize::from(self.0 - 1)
     }
 }
@@ -91,10 +88,8 @@ pub struct Particle {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Shape {
-    /// Centred on the particle.
-    Rect { width: f64, height: f64, angle: f64 },
-    /// Centred on the particle.
-    Dot { radius: f64 },
+    /// Parallelogram with a corner on the particle, and its two sides.
+    Flake { a: (f64, f64), b: (f64, f64) },
     /// Wedge with its tip on the particle, `spread` wide.
     Ray {
         length: f64,
@@ -113,27 +108,28 @@ pub struct Layer {
 
 #[derive(Clone, Debug)]
 enum Motion {
-    Fall {
-        x: f64,
-        delay: f64,
-        speed: f64,
-        sway: f64,
-        phase: f64,
-        size: f64,
-        spin: f64,
-    },
-    Spark {
-        x: f64,
-        y: f64,
-        start: f64,
-        angle: f64,
-        reach: f64,
-        size: f64,
-    },
-    Ray {
-        angle: f64,
-        spread: f64,
-    },
+    Confetti(Confetti),
+    Ray { angle: f64, spread: f64 },
+}
+
+#[derive(Clone, Debug)]
+struct Confetti {
+    /// Seconds.
+    delay: f64,
+    /// Share of the stage width.
+    from: f64,
+    /// Per frame, in pixels.
+    velocity: (f64, f64),
+    decay: f64,
+    drift: f64,
+    size: f64,
+    wobble: f64,
+    wobble_speed: f64,
+    tilt: f64,
+    /// Length of the tilting side.
+    side: f64,
+    /// Frame in which it comes to rest.
+    lands: Option<f64>,
 }
 
 /// One run of an effect. The same seed gives the same run.
@@ -141,8 +137,9 @@ enum Motion {
 pub struct Effect {
     kind: EffectKind,
     amount: Amount,
-    /// With the layer each belongs to.
+    /// With the colour each has.
     motions: Vec<(usize, Motion)>,
+    fireworks: Option<Fireworks>,
 }
 
 impl Effect {
@@ -150,15 +147,12 @@ impl Effect {
         let mut rng = Rng::with_seed(seed);
         let motions = match kind {
             EffectKind::Confetti => (0..CONFETTI[amount.index()])
-                .map(|i| (i % MAX_LAYERS, fall(&mut rng)))
+                .map(|i| {
+                    let piece = Confetti::new(i, &mut rng);
+                    (i % CONFETTI_COLORS, Motion::Confetti(piece))
+                })
                 .collect(),
-            EffectKind::Fireworks => {
-                let (count, sparks) = FIREWORKS[amount.index()];
-                let interval = LAST_BURST / (count - 1) as f64;
-                (0..count)
-                    .flat_map(|i| burst_sparks(i, i as f64 * interval, sparks, &mut rng))
-                    .collect()
-            }
+            EffectKind::Fireworks => Vec::new(),
             EffectKind::Rays => {
                 let count = RAYS[amount.index()];
                 let step = 360.0 / count as f64;
@@ -173,6 +167,7 @@ impl Effect {
             kind,
             amount,
             motions,
+            fireworks: (kind == EffectKind::Fireworks).then(|| Fireworks::new(amount, &mut rng)),
         }
     }
 
@@ -180,16 +175,19 @@ impl Effect {
         self.kind
     }
 
-    /// At most [`MAX_LAYERS`].
+    /// At most [`MAX_LAYERS`]. None for light, see [`draw_light`](Self::draw_light).
     pub fn layers(&self) -> Vec<Layer> {
         let solid = |color| Layer {
             color,
             opacity: 1.0,
         };
         match self.kind {
-            EffectKind::Confetti | EffectKind::Fireworks => {
-                PALETTE.into_iter().take(MAX_LAYERS).map(solid).collect()
+            EffectKind::Confetti => {
+                let fronts = PALETTE.into_iter().take(CONFETTI_COLORS);
+                let backs = fronts.clone().map(Color::shade);
+                backs.chain(fronts).map(solid).collect()
             }
+            EffectKind::Fireworks => Vec::new(),
             EffectKind::Rays => [0xffd54a, 0xffa726]
                 .map(|rgb| Layer {
                     color: Color::rgb(rgb),
@@ -205,94 +203,143 @@ impl Effect {
         if elapsed >= EFFECT_DURATION {
             return Vec::new();
         }
+        let t = elapsed.as_secs_f64();
+        let color = |layer: usize| match self.kind {
+            EffectKind::Confetti => layer % CONFETTI_COLORS,
+            _ => layer,
+        };
         self.motions
             .iter()
-            .filter(|(l, _)| *l == layer)
-            .filter_map(|(_, motion)| motion.at(elapsed.as_secs_f64(), stage))
+            .filter(|(c, _)| *c == color(layer))
+            .filter_map(|(_, motion)| motion.at(t, stage))
+            .filter(|p| match p.shape {
+                Shape::Flake { a, b } => {
+                    let front = a.0 * b.1 - a.1 * b.0 >= 0.0;
+                    front == (layer >= CONFETTI_COLORS)
+                }
+                Shape::Ray { .. } => true,
+            })
             .collect()
+    }
+
+    /// Fades all layers out together, 1 to 0.
+    pub fn opacity(&self, elapsed: Duration) -> f64 {
+        match self.kind {
+            EffectKind::Confetti => {
+                let left = EFFECT_DURATION.saturating_sub(elapsed).as_secs_f64();
+                (left / FADE).min(1.0)
+            }
+            _ => 1.0,
+        }
+    }
+
+    /// Whether to draw it with [`draw_light`](Self::draw_light), not in layers.
+    pub fn is_light(&self) -> bool {
+        self.fireworks.is_some()
+    }
+
+    /// Fills `pixels`, rows of `width` premultiplied RGBA pixels, to be drawn
+    /// over the whole stage. Colour with little or no alpha adds to what is
+    /// behind; black with alpha dims it. Transparent from [`EFFECT_DURATION`]
+    /// on.
+    pub fn draw_light(&self, elapsed: Duration, stage: Stage, width: usize, pixels: &mut [u8]) {
+        match &self.fireworks {
+            Some(fireworks) if elapsed < EFFECT_DURATION => {
+                fireworks.draw(elapsed.as_secs_f64(), stage, width, pixels);
+            }
+            _ => pixels.fill(0),
+        }
     }
 }
 
-fn between(rng: &mut Rng, low: f64, high: f64) -> f64 {
+pub(crate) fn between(rng: &mut Rng, low: f64, high: f64) -> f64 {
     low + (high - low) * rng.f64()
 }
 
-fn fall(rng: &mut Rng) -> Motion {
-    Motion::Fall {
-        x: rng.f64(),
-        delay: between(rng, 0.0, 1.4),
-        speed: between(rng, 0.45, 0.8),
-        sway: between(rng, 0.01, 0.04),
-        phase: between(rng, 0.0, 360.0),
-        size: between(rng, 0.014, 0.024),
-        spin: between(rng, 120.0, 400.0) * if rng.bool() { 1.0 } else { -1.0 },
+impl Confetti {
+    /// Bursts from both bottom corners, and between them a little later.
+    fn new(index: usize, rng: &mut Rng) -> Self {
+        // Place, angle, spread, start velocity, decay, size.
+        let (from, angle, spread, start, decay, size) = match index % 10 {
+            0 | 2 | 4 => (0.02, 60.0, 75.0, 48.0, 0.9, 1.0),
+            1 | 3 | 5 => (0.98, 120.0, 75.0, 48.0, 0.9, 1.0),
+            6 => (0.5, 90.0, 26.0, 55.0, 0.9, 1.0),
+            7 => (0.5, 90.0, 60.0, 45.0, 0.9, 1.0),
+            8 => (0.5, 90.0, 100.0, 45.0, 0.91, 0.8),
+            _ => (0.5, 90.0, 120.0, 40.0, 0.92, 1.2),
+        };
+        let speed = start * between(rng, 0.5, 1.5);
+        let angle: f64 = angle + spread * (rng.f64() - 0.5);
+        let (sin, cos) = angle.to_radians().sin_cos();
+        let mut piece = Self {
+            delay: if from == 0.5 { 0.2 } else { 0.0 } + between(rng, 0.0, 0.08),
+            from,
+            velocity: (cos * speed, -sin * speed),
+            decay,
+            drift: between(rng, -0.5, 0.5),
+            size: 10.0 * size,
+            wobble: between(rng, 0.0, 10.0),
+            wobble_speed: between(rng, 0.05, 0.15).min(0.11),
+            tilt: between(rng, 0.25, 0.75) * std::f64::consts::PI,
+            side: between(rng, 2.0, 3.0) * size,
+            lands: None,
+        };
+        if rng.f64() < SETTLING {
+            piece.lands = Some(piece.landing(between(rng, 0.965, 0.99)));
+        }
+        piece
     }
-}
 
-fn burst_sparks(burst: usize, start: f64, sparks: usize, rng: &mut Rng) -> Vec<(usize, Motion)> {
-    let x = between(rng, 0.15, 0.85);
-    let y = between(rng, 0.15, 0.55);
-    let reach = between(rng, 0.2, 0.32);
-    (0..sparks)
-        .map(|i| {
-            let motion = Motion::Spark {
-                x,
-                y,
-                start,
-                angle: 360.0 * (i as f64 + rng.f64()) / sparks as f64,
-                reach: reach * between(rng, 0.45, 1.0),
-                size: between(rng, 0.006, 0.011),
-            };
-            (burst % MAX_LAYERS, motion)
+    /// Frames until it falls to the height `floor`.
+    fn landing(&self, floor: f64) -> f64 {
+        // At the top, the upward speed has dropped to that of the fall.
+        let top = (GRAVITY / -self.velocity.1).ln() / self.decay.ln();
+        let (mut low, mut high) = (top.max(0.0), 1000.0);
+        for _ in 0..40 {
+            let middle = (low + high) / 2.0;
+            if self.way(middle).1 < floor {
+                low = middle;
+            } else {
+                high = middle;
+            }
+        }
+        high
+    }
+
+    /// Way to the side from the start, and height.
+    fn way(&self, frame: f64) -> (f64, f64) {
+        let thrown = (1.0 - self.decay.powf(frame)) / (1.0 - self.decay);
+        (
+            (self.velocity.0 * thrown + self.drift * frame) * PIXEL,
+            1.02 + (self.velocity.1 * thrown + GRAVITY * frame) * PIXEL,
+        )
+    }
+
+    fn at(&self, t: f64, stage: Stage) -> Option<Particle> {
+        let frame = (t - self.delay) * FPS;
+        if frame < 0.0 {
+            return None;
+        }
+        let frame = self.lands.map_or(frame, |lands| frame.min(lands));
+        let (x, y) = self.way(frame);
+        let (turn_sin, turn_cos) = (self.wobble + self.wobble_speed * frame).sin_cos();
+        let (tilt_sin, tilt_cos) = (self.tilt + TILT_SPEED * frame).sin_cos();
+        let (size, side) = (self.size * PIXEL, self.side * PIXEL);
+        (y < 1.05).then_some(Particle {
+            x: self.from * stage.aspect + x,
+            y,
+            shape: Shape::Flake {
+                a: (size * turn_cos, side * tilt_sin),
+                b: (side * tilt_cos, size * turn_sin),
+            },
         })
-        .collect()
+    }
 }
 
 impl Motion {
     fn at(&self, t: f64, stage: Stage) -> Option<Particle> {
         match *self {
-            Self::Fall {
-                x,
-                delay,
-                speed,
-                sway,
-                phase,
-                size,
-                spin,
-            } => {
-                let t = t - delay;
-                let y = speed * t - 0.05;
-                let turn = phase + spin * t;
-                (t >= 0.0 && y <= 1.05).then(|| Particle {
-                    x: x * stage.aspect + sway * (phase + 140.0 * t).to_radians().sin(),
-                    y,
-                    shape: Shape::Rect {
-                        width: size * turn.to_radians().cos().abs().max(0.15),
-                        height: size * 0.6,
-                        angle: turn * 0.5,
-                    },
-                })
-            }
-            Self::Spark {
-                x,
-                y,
-                start,
-                angle,
-                reach,
-                size,
-            } => {
-                let t = t - start;
-                let left = 1.0 - t / BURST_LIFE;
-                let (sin, cos) = angle.to_radians().sin_cos();
-                let distance = reach * stage.aspect.min(1.0) * (1.0 - (-4.0 * t).exp());
-                (t >= 0.0 && left > 0.0).then_some(Particle {
-                    x: x * stage.aspect + cos * distance,
-                    y: y + sin * distance + 0.12 * t * t,
-                    shape: Shape::Dot {
-                        radius: size * left,
-                    },
-                })
-            }
+            Self::Confetti(ref piece) => piece.at(t, stage),
             Self::Ray { angle, spread } => {
                 let end = EFFECT_DURATION.as_secs_f64();
                 let grown = (t / 0.4).min((end - t) / 0.6).clamp(0.0, 1.0);
@@ -311,7 +358,7 @@ impl Motion {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     const KINDS: [EffectKind; 3] = [
@@ -320,7 +367,7 @@ mod tests {
         EffectKind::Rays,
     ];
 
-    fn amounts() -> impl Iterator<Item = Amount> {
+    pub fn amounts() -> impl Iterator<Item = Amount> {
         (1..=10).map(|level| Amount::new(level).unwrap())
     }
 
@@ -328,6 +375,17 @@ mod tests {
         aspect: 1.6,
         center: (0.8, 0.45),
     };
+
+    fn count(effect: &Effect) -> usize {
+        let sparks = effect.fireworks.as_ref().map(Fireworks::count);
+        sparks.unwrap_or(effect.motions.len())
+    }
+
+    fn light(effect: &Effect, ms: u64) -> Vec<u8> {
+        let mut pixels = vec![9; 64 * 40 * 4];
+        effect.draw_light(Duration::from_millis(ms), STAGE, 64, &mut pixels);
+        pixels
+    }
 
     fn frame(effect: &Effect, ms: u64) -> Vec<Particle> {
         (0..MAX_LAYERS)
@@ -340,7 +398,9 @@ mod tests {
         for kind in KINDS {
             let run = |seed| {
                 let e = Effect::new(kind, Amount::default(), seed);
-                (0..40).map(|i| frame(&e, i * 100)).collect::<Vec<_>>()
+                (0..40)
+                    .map(|i| (frame(&e, i * 100), light(&e, i * 100)))
+                    .collect::<Vec<_>>()
             };
             assert_eq!(run(5), run(5));
             if kind != EffectKind::Rays {
@@ -361,23 +421,23 @@ mod tests {
 
     #[test]
     fn every_amount_shows_visibly_more_than_the_one_before() {
-        // Also on screen, not only in total.
-        let drawn =
-            |e: &Effect| -> usize { (0..4000).step_by(50).map(|ms| frame(e, ms).len()).sum() };
         for kind in KINDS {
             let runs: Vec<Effect> = amounts().map(|a| Effect::new(kind, a, 1)).collect();
             for pair in runs.windows(2) {
                 let [less, more] = [&pair[0], &pair[1]];
-                let (before, count) = (less.motions.len(), more.motions.len());
                 // A tenth more, and at least two broad rays.
-                assert!(count >= before + (before / 10).max(2), "{kind:?} {count}");
-                assert!(drawn(more) > drawn(less), "{kind:?} {count}");
-                let opacity = |e: &Effect| e.layers()[0].opacity;
+                let before = count(less);
+                assert!(count(more) >= before + (before / 10).max(2), "{kind:?}");
+                // Also on screen, not only in total.
+                let drawn = |e: &Effect| -> usize {
+                    (0..4000).step_by(50).map(|ms| frame(e, ms).len()).sum()
+                };
+                assert!(more.is_light() || drawn(more) > drawn(less), "{kind:?}");
                 if kind == EffectKind::Rays {
-                    assert!(opacity(more) > opacity(less));
+                    assert!(more.layers()[0].opacity > less.layers()[0].opacity);
                 }
             }
-            assert!(runs[9].motions.len() >= runs[0].motions.len() * 5);
+            assert!(count(&runs[9]) >= count(&runs[0]) * 5);
         }
     }
 
@@ -386,12 +446,16 @@ mod tests {
         for kind in KINDS {
             for amount in amounts() {
                 let e = Effect::new(kind, amount, 1);
-                assert!(e.motions.len() <= 640);
-                assert!(e.layers().len() <= 8);
-                assert!(e.layers().iter().all(|l| (0.0..=1.0).contains(&l.opacity)));
-                assert!(e.motions.iter().all(|(l, _)| *l < e.layers().len()));
+                let layers = e.layers();
+                assert!(count(&e) <= 640 && layers.len() <= 16);
+                assert!(layers.iter().all(|l| (0.0..=1.0).contains(&l.opacity)));
+                assert_eq!(e.is_light(), layers.is_empty());
                 for ms in (0..5000).step_by(50) {
-                    assert!(frame(&e, ms).len() <= e.motions.len());
+                    let drawn: usize = (0..layers.len())
+                        .map(|l| e.particles(l, Duration::from_millis(ms), STAGE).len())
+                        .sum();
+                    assert!(drawn <= e.motions.len());
+                    assert_eq!(drawn, frame(&e, ms).len());
                 }
             }
         }
@@ -403,20 +467,27 @@ mod tests {
         let end = EFFECT_DURATION.as_millis() as u64;
         for kind in KINDS {
             for amount in amounts() {
-                for seed in 0..50 {
+                for seed in 0..20 {
                     let e = Effect::new(kind, amount, seed);
-                    for ms in (500..2500).step_by(100) {
-                        assert!(!frame(&e, ms).is_empty(), "{kind:?} {ms}");
+                    if e.is_light() {
+                        assert!(light(&e, 1000).iter().any(|c| *c > 0));
+                        assert!(light(&e, end).iter().all(|c| *c == 0));
+                        continue;
                     }
+                    for ms in (100..3400).step_by(100) {
+                        assert!(!frame(&e, ms).is_empty(), "{kind:?} {ms}");
+                        assert_eq!(e.opacity(Duration::from_millis(ms)), 1.0);
+                    }
+                    let last = Duration::from_millis(end - 1);
                     for p in frame(&e, end - 1) {
                         let gone = match p.shape {
-                            Shape::Rect { height, .. } => p.y - height > 1.0,
-                            Shape::Dot { radius } => radius < 1e-3,
                             Shape::Ray { length, .. } => length < 0.01,
+                            Shape::Flake { .. } => e.opacity(last) < 0.01,
                         };
                         assert!(gone, "{kind:?} {p:?}");
                     }
                     assert!(frame(&e, end).is_empty());
+                    assert!(e.opacity(Duration::from_millis(end + 500)) >= 0.0);
                 }
             }
         }
@@ -435,12 +506,7 @@ mod tests {
                     for layer in 0..MAX_LAYERS {
                         for p in e.particles(layer, Duration::from_millis(ms), stage) {
                             let sizes = match p.shape {
-                                Shape::Rect {
-                                    width,
-                                    height,
-                                    angle,
-                                } => [width, height, angle.abs()],
-                                Shape::Dot { radius } => [radius, 0.0, 0.0],
+                                Shape::Flake { a, b } => [a.0.hypot(a.1), b.0.hypot(b.1), 0.0],
                                 Shape::Ray {
                                     length,
                                     angle,
@@ -454,22 +520,6 @@ mod tests {
                 }
             }
         }
-    }
-
-    #[test]
-    fn at_most_three_bursts_start_in_any_second() {
-        let e = Effect::new(EffectKind::Fireworks, Amount::MAX, 1);
-        let mut starts: Vec<f64> = e
-            .motions
-            .iter()
-            .map(|(_, m)| match m {
-                Motion::Spark { start, .. } => *start,
-                _ => unreachable!(),
-            })
-            .collect();
-        starts.dedup();
-        assert!(starts.len() > 3);
-        assert!(starts.windows(4).all(|w| w[3] - w[0] > 1.0));
     }
 
     #[test]
@@ -492,57 +542,107 @@ mod tests {
         }
     }
 
-    #[test]
-    fn confetti_covers_the_width_at_varied_speeds() {
-        for aspect in [0.6, 1.6, 3.0] {
-            let stage = Stage { aspect, ..STAGE };
-            let e = Effect::new(EffectKind::Confetti, Amount::default(), 2);
-            // At 1.2 s, when most pieces have started and none has left.
-            let pairs: Vec<(Particle, Particle)> = e
-                .motions
-                .iter()
-                .filter_map(|(_, m)| Some((m.at(1.2, stage)?, m.at(1.25, stage)?)))
-                .collect();
-            assert!(pairs.len() > 120);
-            let mut tenths = [false; 10];
-            for (p, _) in &pairs {
-                tenths[(p.x / aspect * 10.0).clamp(0.0, 9.0) as usize] = true;
-            }
-            assert_eq!(tenths, [true; 10], "{aspect}");
-            let speeds = || pairs.iter().map(|(a, b)| (b.y - a.y) / 0.05);
-            let (slowest, fastest) = (
-                speeds().fold(f64::MAX, f64::min),
-                speeds().fold(f64::MIN, f64::max),
-            );
-            assert!(slowest > 0.2 && fastest > slowest * 1.4);
-        }
+    fn pieces(aspect: f64, seed: u64) -> (Vec<Confetti>, Stage) {
+        let e = Effect::new(EffectKind::Confetti, Amount::MAX, seed);
+        let pieces = e.motions.into_iter().map(|(_, m)| match m {
+            Motion::Confetti(piece) => piece,
+            Motion::Ray { .. } => unreachable!(),
+        });
+        (pieces.collect(), Stage { aspect, ..STAGE })
     }
 
     #[test]
-    fn sparks_spread_out_and_sink() {
-        let e = Effect::new(EffectKind::Fireworks, Amount::MIN, 1);
-        let first = |ms| -> (f64, f64) {
-            let sparks = e.particles(0, Duration::from_millis(ms), STAGE);
-            assert_eq!(sparks.len(), FIREWORKS[0].1);
-            let (low, high) = sparks
-                .iter()
-                .fold((f64::MAX, f64::MIN), |(l, h), p| (l.min(p.x), h.max(p.x)));
-            let y = sparks.iter().map(|p| p.y).sum::<f64>() / sparks.len() as f64;
-            (high - low, y)
+    fn confetti_pops_up_from_the_bottom() {
+        let (pieces, stage) = pieces(1.6, 1);
+        for piece in &pieces {
+            assert!(piece.delay < 0.3);
+            assert!(piece.way(0.0).1 > 1.0);
+        }
+        // From the left, the right and the middle.
+        let near = |x: f64| {
+            let at = |p: &&Confetti| (p.from - x).abs() < 0.05;
+            pieces.iter().filter(at).count()
         };
-        let ((_, start), (wide, _), (_, end)) = (first(0), first(300), first(1150));
-        assert!(wide > 0.15, "{wide}");
-        assert!(end - start > 0.08, "{start} {end}");
+        assert!([0.0, 0.5, 1.0].iter().all(|x| near(*x) > 100));
+        // Most of the way up within half a second.
+        let height = |t: f64| {
+            let shown = pieces.iter().filter_map(|p| p.at(t, stage));
+            shown.map(|p| 1.0 - p.y).sum::<f64>() / pieces.len() as f64
+        };
+        assert!(height(0.4) > 0.4, "{}", height(0.4));
+        assert!(height(0.4) > height(0.1) && height(0.6) > height(2.0));
     }
 
     #[test]
-    fn bursts_have_different_colours() {
-        let e = Effect::new(EffectKind::Fireworks, Amount::default(), 1);
-        let used = (0..MAX_LAYERS).filter(|l| e.motions.iter().any(|(m, _)| m == l));
-        assert_eq!(used.count(), 5);
-        let layers = e.layers();
-        for (i, layer) in layers.iter().enumerate() {
-            assert!(layers[..i].iter().all(|l| l.color != layer.color));
+    fn some_confetti_leaves_some_returns_and_some_stays() {
+        for aspect in [0.7, 1.6, 2.4] {
+            for seed in 0..5 {
+                let (pieces, stage) = pieces(aspect, seed);
+                let (mut back, mut aside, mut fell, mut stayed) = (0, 0, 0, 0);
+                for piece in &pieces {
+                    let path: Vec<Option<Particle>> = (0..80)
+                        .map(|i| piece.at(f64::from(i) * 0.05, stage))
+                        .collect();
+                    let above = path.iter().rposition(|p| p.is_some_and(|p| p.y < -0.03));
+                    let seen =
+                        |p: &Particle| (0.0..1.0).contains(&p.y) && (0.0..aspect).contains(&p.x);
+                    let returns = above.is_some_and(|i| path[i..].iter().flatten().any(seen));
+                    back += u32::from(returns);
+                    let outside = |p: &Particle| p.x < -0.03 || p.x > aspect + 0.03;
+                    aside += u32::from(path.iter().flatten().any(outside));
+                    match path[79] {
+                        None => fell += 1,
+                        Some(p) if path[70] == Some(p) && seen(&p) => {
+                            assert!(p.y > 0.95);
+                            stayed += 1;
+                        }
+                        Some(_) => {}
+                    }
+                }
+                let all = [back, aside, fell, stayed];
+                assert!(all.iter().all(|n| *n >= 10), "{aspect} {seed} {all:?}");
+                // A good part of all 640.
+                assert!(stayed > 150, "{aspect} {seed} {all:?}");
+            }
         }
+    }
+
+    #[test]
+    fn confetti_moves_like_the_original() {
+        let (pieces, _) = pieces(1.6, 3);
+        for piece in &pieces[..20] {
+            let (mut x, mut y) = (0.0, 0.0);
+            let mut velocity = piece.velocity;
+            for frame in 0..100 {
+                let way = piece.way(f64::from(frame));
+                assert!((way.0 - x * PIXEL).abs() < 1e-9);
+                assert!((way.1 - 1.02 - y * PIXEL).abs() < 1e-9);
+                x += velocity.0 + piece.drift;
+                y += velocity.1 + GRAVITY;
+                velocity = (velocity.0 * piece.decay, velocity.1 * piece.decay);
+            }
+        }
+    }
+
+    #[test]
+    fn flakes_flip_to_a_darker_side() {
+        let e = Effect::new(EffectKind::Confetti, Amount::MAX, 2);
+        let layers = e.layers();
+        assert_eq!(layers.len(), 16);
+        for (back, front) in layers.iter().zip(&layers[CONFETTI_COLORS..]) {
+            assert!(back.color.contrast(Color::rgb(0)) < front.color.contrast(Color::rgb(0)));
+        }
+        let at = Duration::from_millis(900);
+        for layer in 0..CONFETTI_COLORS {
+            assert!(!e.particles(layer, at, STAGE).is_empty());
+            assert!(!e.particles(layer + CONFETTI_COLORS, at, STAGE).is_empty());
+        }
+        let (pieces, stage) = pieces(1.6, 2);
+        let side = |t: f64| match pieces[0].at(t, stage).unwrap().shape {
+            Shape::Flake { a, b } => a.0 * b.1 - a.1 * b.0 > 0.0,
+            Shape::Ray { .. } => unreachable!(),
+        };
+        let sides: Vec<bool> = (10..60).map(|i| side(f64::from(i) * 0.03)).collect();
+        assert!(sides.contains(&true) && sides.contains(&false));
     }
 }

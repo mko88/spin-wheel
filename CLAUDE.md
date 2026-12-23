@@ -34,8 +34,10 @@ The UI must be replaceable without rewriting logic.
   redraws when idle.
 - `WheelView` gives the slices and angle to draw while slices move to new places.
   The UI calls `sync` after every change. `SpinWheel` itself changes at once.
-- Effects have hard caps (`MAX_PARTICLES`, `MAX_LAYERS`); the UI draws one path
-  per layer.
+- Effects have hard caps (`MAX_PARTICLES`, `MAX_LAYERS`). The UI draws confetti
+  and rays as one path per layer. Fireworks are light: core fills a premultiplied
+  RGBA image (`draw_light`) whose colours add to what is behind.
+- Effect motion is a closed-form function of seed and elapsed time.
 - `to_json` and `from_json` turn the saved state into text and back; the text has
   a format version. Core never touches files. `crates/gui/src/store.rs` owns the
   file, writes it on its own thread and never overwrites one it could not read.

@@ -20,6 +20,7 @@
 mod celebration;
 mod color;
 mod effect;
+mod fireworks;
 mod geometry;
 mod item;
 mod spin;

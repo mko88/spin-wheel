@@ -57,6 +57,11 @@ component AboutDialog inherits PopupWindow {
                 wrap: word-wrap;
                 color: Palette.foreground;
             }
+            Text {
+                text: "The confetti is based on canvas-confetti, © 2020 Kiril Vatev (ISC License), and the fireworks on fireworks-js, © 2021-2023 Vitalij Ryndin (MIT License).";
+                wrap: word-wrap;
+                color: Palette.foreground;
+            }
             AboutSlint {
                 min-height: 150px;
             }
@@ -478,6 +483,9 @@ export component AppWindow inherits Window {
     callback dismiss();
     pure callback big-scale(duration) -> float;
     pure callback effect-path(int, duration, float, float, float) -> string;
+    pure callback effect-opacity(duration) -> float;
+    in property <bool> effect-is-light;
+    pure callback effect-light(duration, float, float, float) -> image;
     callback keep-winner();
     callback remove-winner();
     callback undo();
@@ -702,6 +710,13 @@ export component AppWindow inherits Window {
                     center-y: wheel.height / 2;
                     layer-path(layer, tick, width, height, center-y) => {
                         root.effect-path(layer, tick, width, height, center-y)
+                    }
+                    layer-opacity(tick) => {
+                        root.effect-opacity(tick)
+                    }
+                    is-light: root.effect-is-light;
+                    light(tick, width, height, center-y) => {
+                        root.effect-light(tick, width, height, center-y)
                     }
                 }
 

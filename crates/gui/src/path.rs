@@ -43,23 +43,19 @@ pub fn particle_path(particles: &[Particle], height: f64) -> String {
             (p.x + cos * distance, p.y + sin * distance)
         };
         match p.shape {
-            Shape::Rect {
-                width,
-                height,
-                angle,
-            } => {
-                let (sin, cos) = angle.to_radians().sin_cos();
-                let (w, h) = (width / 2.0, height / 2.0);
-                contour(
-                    &[(-w, -h), (-w, h), (w, h), (w, -h)]
-                        .map(|(x, y)| (p.x + x * cos - y * sin, p.y + x * sin + y * cos)),
-                );
-            }
-            Shape::Dot { radius } => {
-                contour(
-                    &[0.0, -45.0, -90.0, -135.0, -180.0, -225.0, -270.0, -315.0]
-                        .map(|angle| polar(angle, radius)),
-                );
+            Shape::Flake { a, b } => {
+                let area = (a.0 * b.1 - a.1 * b.0) * height * height;
+                // Seen from its edge.
+                if area.abs() < 1.0 {
+                    continue;
+                }
+                let (a, b) = if area < 0.0 { (a, b) } else { (b, a) };
+                contour(&[
+                    (p.x, p.y),
+                    (p.x + a.0, p.y + a.1),
+                    (p.x + a.0 + b.0, p.y + a.1 + b.1),
+                    (p.x + b.0, p.y + b.1),
+                ]);
             }
             Shape::Ray {
                 length,
@@ -110,19 +106,19 @@ mod tests {
     fn particles_are_filled_at_any_angle_and_place() {
         for i in 0..720 {
             let angle = f64::from(i) - 360.0;
-            let (width, height) = (0.02, 0.012);
+            let (sin, cos) = angle.to_radians().sin_cos();
+            let side = |length: f64| (cos * length, sin * length);
+            let across = |length: f64| (-sin * length, cos * length);
             let particles = [
-                Shape::Rect {
-                    width,
-                    height,
-                    angle,
+                Shape::Flake {
+                    a: side(0.02),
+                    b: across(0.012),
                 },
-                Shape::Rect {
-                    width: width * 0.15,
-                    height,
-                    angle,
+                // The other side up, and nearly from its edge.
+                Shape::Flake {
+                    a: across(0.012),
+                    b: side(0.003),
                 },
-                Shape::Dot { radius: 0.01 },
                 Shape::Ray {
                     length: 1.0,
                     angle,
@@ -145,11 +141,7 @@ mod tests {
 
     #[test]
     fn effect_frames_have_no_holes() {
-        for kind in [
-            EffectKind::Confetti,
-            EffectKind::Fireworks,
-            EffectKind::Rays,
-        ] {
+        for kind in [EffectKind::Confetti, EffectKind::Rays] {
             let effect = Effect::new(kind, Amount::MAX, 7);
             let stage = Stage {
                 aspect: 1.7,
@@ -158,12 +150,20 @@ mod tests {
             for ms in (0..4000).step_by(20) {
                 for layer in 0..effect.layers().len() {
                     let particles = effect.particles(layer, Duration::from_millis(ms), stage);
-                    let visible: Vec<Particle> = particles
-                        .into_iter()
-                        .filter(|p| !matches!(p.shape, Shape::Dot { radius } if radius < 1e-4))
-                        .collect();
                     for height in [350.0, 1440.0] {
+                        let edge_on = |p: &Particle| match p.shape {
+                            Shape::Flake { a, b } => {
+                                (a.0 * b.1 - a.1 * b.0).abs() * height * height < 1.0
+                            }
+                            Shape::Ray { .. } => false,
+                        };
+                        let mut visible = particles.clone();
+                        visible.retain(|p| !edge_on(p));
                         assert_filled(&visible, height);
+                        assert_eq!(
+                            particle_path(&particles, height),
+                            particle_path(&visible, height)
+                        );
                     }
                 }
             }

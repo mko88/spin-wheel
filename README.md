@@ -124,3 +124,8 @@ Close the app before building. The exe needs no installer.
 
 Slint is used under the Slint Royalty-free Desktop, Mobile, and Web
 Applications License 2.0; the About dialog shows the Slint attribution.
+
+The confetti is based on
+[canvas-confetti](https://github.com/catdad/canvas-confetti) (ISC License) and
+the fireworks on [fireworks-js](https://github.com/crashmax-dev/fireworks-js)
+(MIT License). Their notices are in `LICENSES/`.

@@ -1,13 +1,17 @@
 import { Button } from "std-widgets.slint";
 import { ItemView } from "wheel.slint";
 
-// Draws one path per layer. Takes no input.
+// Draws one path per layer, or one image of light. Takes no input.
 export component EffectOverlay {
     in property <bool> animating;
     in property <[color]> colors;
     in property <length> center-y;
     // Layer, tick, width, height, centre y.
     pure callback layer-path(int, duration, float, float, float) -> string;
+    pure callback layer-opacity(duration) -> float;
+    in property <bool> is-light;
+    // Tick, width, height, centre y.
+    pure callback light(duration, float, float, float) -> image;
 
     Rectangle {
         clip: true;
@@ -17,7 +21,14 @@ export component EffectOverlay {
             viewbox-width: self.width / 1px;
             viewbox-height: self.height / 1px;
             commands: root.animating ? root.layer-path(layer, animation-tick(), root.width / 1px, root.height / 1px, root.center-y / 1px) : "";
-            fill: color;
+            fill: root.animating ? color.transparentize(1 - root.layer-opacity(animation-tick())) : color;
+        }
+        if root.is-light && root.animating: Image {
+            width: root.width;
+            height: root.height;
+            image-fit: fill;
+            image-rendering: smooth;
+            source: root.light(animation-tick(), root.width / 1px, root.height / 1px, root.center-y / 1px);
         }
     }
 }

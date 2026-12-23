@@ -35,6 +35,16 @@ impl Color {
         }
     }
 
+    /// For the side away from the light.
+    pub(crate) fn shade(self) -> Self {
+        let darker = |c: u8| (u16::from(c) * 13 / 20) as u8;
+        Self {
+            r: darker(self.r),
+            g: darker(self.g),
+            b: darker(self.b),
+        }
+    }
+
     /// WCAG relative luminance.
     fn luminance(self) -> f64 {
         let lin = |c: u8| {
