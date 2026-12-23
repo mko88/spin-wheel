@@ -265,6 +265,11 @@ pub(crate) fn between(rng: &mut Rng, low: f64, high: f64) -> f64 {
     low + (high - low) * rng.f64()
 }
 
+/// `count` places from `first` to `last`, evenly apart. One alone is first.
+pub(crate) fn spread((first, last): (f64, f64), index: usize, count: usize) -> f64 {
+    first + (last - first) * index as f64 / count.saturating_sub(1).max(1) as f64
+}
+
 impl Confetti {
     /// Bursts from both bottom corners, and between them a little later.
     fn new(index: usize, rng: &mut Rng) -> Self {
@@ -405,6 +410,19 @@ pub(crate) mod tests {
         (0..MAX_LAYERS)
             .flat_map(|l| effect.particles(l, Duration::from_millis(ms), STAGE))
             .collect()
+    }
+
+    #[test]
+    fn spread_covers_the_range() {
+        let places = |count| {
+            (0..count)
+                .map(|i| spread((1.0, 3.0), i, count))
+                .collect::<Vec<_>>()
+        };
+        assert!(places(0).is_empty());
+        assert_eq!(places(1), [1.0]);
+        assert_eq!(places(2), [1.0, 3.0]);
+        assert_eq!(places(5), [1.0, 1.5, 2.0, 2.5, 3.0]);
     }
 
     #[test]

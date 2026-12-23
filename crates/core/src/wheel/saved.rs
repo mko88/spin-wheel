@@ -744,6 +744,33 @@ mod tests {
     }
 
     #[test]
+    fn effect_names_never_change() {
+        for (effect, name) in [
+            (WinEffect::None, "none"),
+            (WinEffect::Confetti, "confetti"),
+            (WinEffect::Fireworks, "fireworks"),
+            (WinEffect::Rays, "rays"),
+            (WinEffect::Lightning, "lightning"),
+            (WinEffect::Random, "random"),
+        ] {
+            let mut w = SpinWheel::with_names(["a"]);
+            let look = WinLook {
+                effect,
+                ..WinLook::default()
+            };
+            w.set_win_look(look, Duration::ZERO);
+            let saved: Value = serde_json::from_str(&w.to_json()).unwrap();
+            assert_eq!(saved["settings"]["effect"], name);
+            let text = format!(
+                r##"{{"version": 1, "settings": {{"effect": "{name}"}}, "wheel": {{"items":
+                [{{"name": "a", "color": "#e5484d"}}], "removed": []}}}}"##
+            );
+            assert_eq!(load(&text).win_look().effect, effect);
+        }
+        assert_eq!(EFFECTS.len(), 6);
+    }
+
+    #[test]
     fn files_with_the_old_big_result_setting_load() {
         for big_result in ["true", "false", "3"] {
             let text = format!(

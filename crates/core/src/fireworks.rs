@@ -3,7 +3,7 @@
 
 use fastrand::Rng;
 
-use crate::effect::{Amount, FIREWORKS_DURATION, Stage, between};
+use crate::effect::{Amount, FIREWORKS_DURATION, Stage, between, spread};
 
 /// Bursts with a flash, sparks in each, small bursts and sparks in each, by
 /// amount.
@@ -227,10 +227,6 @@ pub(crate) fn draw_sparks(
         let (x, y) = at(frame);
         canvas.glow(x, y, 0.02, spark.color, 0.45 * light, light);
     }
-}
-
-fn spread((first, last): (f64, f64), index: usize, count: usize) -> f64 {
-    first + (last - first) * index as f64 / (count - 1) as f64
 }
 
 impl Spark {

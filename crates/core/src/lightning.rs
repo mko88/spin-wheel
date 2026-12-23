@@ -3,23 +3,23 @@
 
 use fastrand::Rng;
 
-use crate::effect::{Amount, EFFECT_DURATION, Stage, between};
+use crate::effect::{Amount, EFFECT_DURATION, Stage, between, spread};
 use crate::fireworks::{Canvas, DIM, Rgb, Spark, draw_sparks};
 
 type Point = (f64, f64);
 
 /// Bolts, branches and sparks of each, and arcs, by amount.
 const COUNTS: [(usize, usize, usize, usize); 10] = [
-    (2, 1, 6, 5),
-    (2, 2, 10, 7),
-    (3, 2, 12, 9),
-    (3, 3, 14, 12),
-    (4, 3, 17, 15),
-    (4, 4, 20, 19),
-    (5, 4, 23, 24),
-    (5, 5, 26, 29),
-    (6, 6, 29, 35),
-    (7, 6, 32, 42),
+    (2, 1, 6, 3),
+    (2, 4, 16, 16),
+    (3, 4, 16, 18),
+    (3, 7, 22, 38),
+    (4, 7, 22, 41),
+    (4, 10, 28, 66),
+    (5, 10, 28, 69),
+    (5, 13, 34, 98),
+    (6, 13, 34, 101),
+    (7, 14, 36, 112),
 ];
 /// First and last strike, in seconds. Seven are over a third of a second
 /// apart, so at most three start in any second.
@@ -111,10 +111,6 @@ impl Jagged {
     }
 }
 
-fn spread(first: f64, last: f64, index: usize, count: usize) -> f64 {
-    first + (last - first) * index as f64 / count.saturating_sub(1).max(1) as f64
-}
-
 impl Lightning {
     pub fn new(amount: Amount, rng: &mut Rng) -> Self {
         let (bolts, branches, sparks, arcs) = COUNTS[amount.index()];
@@ -123,7 +119,7 @@ impl Lightning {
             .map(|i| {
                 let side = if i % 2 == 0 { side } else { -side };
                 Bolt {
-                    at: spread(STRIKES.0, STRIKES.1, i, bolts),
+                    at: spread(STRIKES, i, bolts),
                     from: side * between(rng, 0.05, 0.4),
                     color: if i % 2 == 0 { BLUE } else { VIOLET },
                     line: Jagged::new(6, 0.09, rng),
@@ -141,7 +137,7 @@ impl Lightning {
         let first = rng.f64();
         let arcs = (0..arcs)
             .map(|i| Arc {
-                at: spread(ARCS.0, ARCS.1, i, arcs),
+                at: spread(ARCS, i, arcs),
                 start: (first + 0.618 * i as f64).fract() * std::f64::consts::TAU,
                 sweep: between(rng, 0.15, 0.4),
                 line: Jagged::new(4, 0.16, rng),
@@ -444,6 +440,27 @@ mod tests {
     }
 
     #[test]
+    fn dims_gently_and_softly() {
+        let mut l = lightning(10, 1);
+        l.bolts.clear();
+        l.arcs.clear();
+        for i in 0..240 {
+            let t = f64::from(i) / 60.0;
+            let picture = frame(&l, t);
+            assert!(picture.iter().all(|p| p[3] < 150 && light(p) == 0));
+            assert!(picture[0][3] < 10 && picture[SIZE.0 / 2][3] < 10);
+            let middle = pixel(&picture, STAGE.center)[3];
+            if (0.3..=3.7).contains(&t) {
+                assert!((100..150).contains(&middle), "{t} {middle}");
+            }
+            // Comes and goes slowly.
+            let next = pixel(&frame(&l, t + 1.0 / 60.0), STAGE.center)[3];
+            assert!(middle.abs_diff(next) < 12, "{t} {middle} {next}");
+        }
+        assert_eq!(pixel(&frame(&l, 0.0), STAGE.center)[3], 0);
+    }
+
+    #[test]
     fn each_amount_gives_more_light() {
         let mut before = 0;
         for amount in amounts() {
@@ -455,7 +472,7 @@ mod tests {
                         .sum::<u64>()
                 })
                 .sum();
-            assert!(sum > before + before / 20, "{amount:?} {sum} {before}");
+            assert!(sum > before + before / 10, "{amount:?} {sum} {before}");
             before = sum;
         }
     }

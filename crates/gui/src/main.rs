@@ -1048,7 +1048,12 @@ mod tests {
     }
 
     fn win(app: &Rc<App>, after_win: AfterWin) {
+        win_ago(app, after_win, Duration::ZERO);
+    }
+
+    fn win_ago(app: &Rc<App>, after_win: AfterWin, ago: Duration) {
         app.act(|wheel, now| {
+            let now = now - ago;
             wheel.set_after_win(after_win, now);
             let mut trial = wheel.clone();
             let length = trial.start_spin(now, 1).unwrap();
@@ -1246,15 +1251,12 @@ mod tests {
         for preview in [false, true] {
             let (window, app) = open();
             window.invoke_win_look_changed(4, 5, 0, 4);
-            if preview {
-                window.invoke_preview();
-            } else {
-                win(&app, AfterWin::Ask);
-            }
             // Just after the first strike.
-            let started = std::time::Instant::now();
-            while started.elapsed() < Duration::from_millis(370) {
-                std::thread::sleep(Duration::from_millis(5));
+            let ago = Duration::from_millis(370);
+            if preview {
+                assert!(app.act(|wheel, now| wheel.preview_win(now - ago, 1)));
+            } else {
+                win_ago(&app, AfterWin::Ask, ago);
             }
             settle();
             let images = effect_images(&window);
