@@ -20,12 +20,14 @@ picked first; the final angle is computed from it.
 The UI must be replaceable without rewriting logic.
 
 - Core owns items and validation, add/remove, whether a spin or edit is
-  allowed, winner selection, spin plan, angle at a given time, spin state and
-  result. `SpinWheel` is its entry point.
+  allowed, winner selection, spin plan, angle at a given time, spin state,
+  result, what happens after a win, undo and reset. `SpinWheel` is its entry point.
 - Core has no Slint, windowing, Windows-only or filesystem dependency, and its
   API uses plain Rust types only.
 - The caller passes in time (`now`) and randomness (`seed`). Core never reads
   a clock, sleeps, spawns threads or uses OS randomness.
+- Timed steps (end of a spin, automatic removal) happen in `update(now)`; the
+  UI calls it when `next_update(now)` has passed.
 - Core must compile for `wasm32-unknown-unknown`; `-Full` checks it.
 - `crates/gui` maps input to core calls and core state to drawing. Path
   building and fonts live there; slice angles come from core.

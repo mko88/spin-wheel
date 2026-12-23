@@ -1,4 +1,4 @@
-import { AboutSlint, Button, HorizontalBox, LineEdit, ListView, VerticalBox, Palette } from "std-widgets.slint";
+import { AboutSlint, Button, ComboBox, HorizontalBox, LineEdit, ListView, VerticalBox, Palette } from "std-widgets.slint";
 import { Wheel, SliceView } from "wheel.slint";
 
 export { SliceView }
@@ -6,6 +6,14 @@ export { SliceView }
 export struct ItemView {
     name: string,
     fill: color,
+}
+
+export enum ResultKind {
+    none,
+    kept,
+    asking,
+    removing,
+    removed,
 }
 
 component AboutDialog inherits PopupWindow {
@@ -51,48 +59,112 @@ component AboutDialog inherits PopupWindow {
     }
 }
 
+component UndoButton {
+    in property <bool> can-undo;
+    in property <string> name;
+    callback undo();
+
+    HorizontalLayout {
+        spacing: 8px;
+        Button {
+            text: "Undo";
+            enabled: root.can-undo;
+            accessible-label: root.name == "" ? "Undo" : "Undo, restores " + root.name;
+            clicked => {
+                root.undo();
+            }
+        }
+        Text {
+            text: root.name == "" ? "" : "Restores " + root.name;
+            color: Palette.foreground;
+            opacity: root.can-undo ? 0.75 : 0.4;
+            font-size: 13px;
+            vertical-alignment: center;
+            overflow: elide;
+            min-width: 0px;
+            horizontal-stretch: 1;
+            accessible-role: none;
+        }
+    }
+}
+
 component ResultBar {
-    in property <bool> has-winner;
+    in property <ResultKind> result;
     in property <bool> spinning;
     in property <bool> can-spin;
     in property <string> name;
     in property <color> fill;
     in property <color> ink;
+    in property <bool> show-undo;
+    in property <bool> can-undo;
+    in property <string> undo-name;
+    callback keep();
+    callback remove();
+    callback undo();
 
     height: 64px;
 
-    if !root.has-winner: Text {
-        width: parent.width;
-        text: root.spinning ? "Spinning…" : root.can-spin ? "Click the wheel or press Space to spin" : "Add an item to spin the wheel";
-        color: Palette.foreground;
-        opacity: 0.75;
-        font-size: 16px;
-        horizontal-alignment: center;
-        overflow: elide;
-    }
-    if root.has-winner: Rectangle {
-        width: min(root.width, content.preferred-width);
-        background: root.fill;
-        border-radius: 12px;
-        content := VerticalLayout {
-            padding: 8px;
-            padding-left: 28px;
-            padding-right: 28px;
-            alignment: center;
-            Text {
-                text: "Winner";
-                color: root.ink;
-                font-size: 12px;
-                horizontal-alignment: center;
+    HorizontalLayout {
+        alignment: center;
+        spacing: 12px;
+
+        if root.result == ResultKind.none: Text {
+            text: root.spinning ? "Spinning…" : root.can-spin ? "Click the wheel or press Space to spin" : "Add an item to spin the wheel";
+            color: Palette.foreground;
+            opacity: 0.75;
+            font-size: 16px;
+            vertical-alignment: center;
+            horizontal-alignment: center;
+            overflow: elide;
+        }
+        if root.result != ResultKind.none: Rectangle {
+            min-width: 110px;
+            background: root.fill;
+            border-radius: 12px;
+            VerticalLayout {
+                padding: 8px;
+                padding-left: 28px;
+                padding-right: 28px;
+                alignment: center;
+                Text {
+                    text: root.result == ResultKind.removing ? "Winner · removing…" : root.result == ResultKind.removed ? "Winner · removed" : "Winner";
+                    color: root.ink;
+                    font-size: 12px;
+                    horizontal-alignment: center;
+                    overflow: elide;
+                }
+                Text {
+                    text: root.name;
+                    color: root.ink;
+                    font-size: 24px;
+                    font-weight: 700;
+                    horizontal-alignment: center;
+                    overflow: elide;
+                    accessible-label: "Winner: " + root.name;
+                }
             }
-            Text {
-                text: root.name;
-                color: root.ink;
-                font-size: 24px;
-                font-weight: 700;
-                horizontal-alignment: center;
-                overflow: elide;
-                accessible-label: "Winner: " + root.name;
+        }
+        if root.result == ResultKind.asking: Button {
+            cross-axis-self-alignment: center;
+            text: "Keep";
+            clicked => {
+                root.keep();
+            }
+        }
+        if root.result == ResultKind.asking: Button {
+            cross-axis-self-alignment: center;
+            text: "Remove";
+            clicked => {
+                root.remove();
+            }
+        }
+        if root.show-undo: UndoButton {
+            cross-axis-self-alignment: center;
+            max-width: 320px;
+            can-undo: root.can-undo;
+            name: root.undo-name;
+            undo => {
+                root.undo();
             }
         }
     }
@@ -148,7 +220,11 @@ export component AppWindow inherits Window {
     in property <bool> spinning;
     in property <bool> can-spin;
     in property <bool> can-edit: true;
-    in property <bool> has-winner;
+    in property <ResultKind> result;
+    in property <bool> can-undo;
+    in property <bool> can-reset;
+    in property <string> undo-name;
+    in-out property <int> after-win;
     in property <string> winner-name;
     in property <color> winner-fill;
     in property <color> winner-ink;
@@ -159,6 +235,11 @@ export component AppWindow inherits Window {
     callback spin();
     callback add-item(string) -> bool;
     callback remove-item(int);
+    callback after-win-selected(int);
+    callback keep-winner();
+    callback remove-winner();
+    callback undo();
+    callback reset();
 
     private property <length> row-height: 40px;
 
@@ -177,14 +258,38 @@ export component AppWindow inherits Window {
         name-edit.focus();
     }
 
+    function toggle-full-screen() {
+        scope.focus();
+        root.full-screen = !root.full-screen;
+    }
+
+    // Focus first: the button used may disappear.
+    function answer-keep() {
+        scope.focus();
+        root.keep-winner();
+    }
+
+    function answer-remove() {
+        scope.focus();
+        root.remove-winner();
+    }
+
+    function start-undo() {
+        if root.can-undo {
+            scope.focus();
+            root.undo();
+        }
+    }
+
     title: "Spin Wheel";
     preferred-width: 960px;
     preferred-height: 680px;
-    min-width: 660px;
-    min-height: 460px;
+    min-width: 680px;
+    min-height: 520px;
     forward-focus: scope;
 
     MenuBar {
+        visible: !root.full-screen;
         Menu {
             title: "File";
             MenuItem {
@@ -219,12 +324,26 @@ export component AppWindow inherits Window {
                 }
                 return accept;
             }
+            if event.text == Key.F11 {
+                if !event.repeat {
+                    root.toggle-full-screen();
+                }
+                return accept;
+            }
+            if event.text == Key.Escape && root.full-screen {
+                root.toggle-full-screen();
+                return accept;
+            }
+            if event.modifiers.control && !event.modifiers.shift && !event.modifiers.alt && event.text.to-lowercase() == "z" {
+                root.start-undo();
+                return accept;
+            }
             return reject;
         }
 
         HorizontalLayout {
             padding: 20px;
-            spacing: 20px;
+            spacing: root.full-screen ? 0px : 20px;
 
             VerticalLayout {
                 spacing: 12px;
@@ -234,23 +353,36 @@ export component AppWindow inherits Window {
                     rotation: (root.spinning ? root.frame-angle(animation-tick()) : root.rest-angle) * 1deg;
                     spinning: root.spinning;
                     can-spin: root.can-spin;
-                    winner-path: root.has-winner ? root.winner-path : "";
+                    winner-path: root.winner-path;
                     spin => {
                         root.start-spin();
                     }
                 }
                 ResultBar {
-                    has-winner: root.has-winner;
+                    result: root.result;
                     spinning: root.spinning;
                     can-spin: root.can-spin;
                     name: root.winner-name;
                     fill: root.winner-fill;
                     ink: root.winner-ink;
+                    show-undo: root.full-screen;
+                    can-undo: root.can-undo;
+                    undo-name: root.undo-name;
+                    keep => {
+                        root.answer-keep();
+                    }
+                    remove => {
+                        root.answer-remove();
+                    }
+                    undo => {
+                        root.start-undo();
+                    }
                 }
             }
 
             Rectangle {
-                width: 300px;
+                width: root.full-screen ? 0px : 300px;
+                visible: !root.full-screen;
                 background: Palette.alternate-background;
                 border-radius: 8px;
                 VerticalLayout {
@@ -292,7 +424,59 @@ export component AppWindow inherits Window {
                             }
                         }
                     }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Text {
+                            text: "After a win";
+                            color: Palette.foreground;
+                            font-size: 14px;
+                            vertical-alignment: center;
+                        }
+                        ComboBox {
+                            model: ["Ask", "Keep item", "Remove item"];
+                            current-index <=> root.after-win;
+                            accessible-label: "After a win";
+                            selected => {
+                                root.after-win-selected(self.current-index);
+                            }
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        UndoButton {
+                            horizontal-stretch: 1;
+                            can-undo: root.can-undo;
+                            name: root.undo-name;
+                            undo => {
+                                root.start-undo();
+                            }
+                        }
+                        Button {
+                            text: "Reset";
+                            enabled: root.can-reset;
+                            accessible-label: "Reset, puts back items removed after a win";
+                            clicked => {
+                                scope.focus();
+                                root.reset();
+                            }
+                        }
+                    }
+                    Button {
+                        text: "Fullscreen (F11)";
+                        clicked => {
+                            root.toggle-full-screen();
+                        }
+                    }
                 }
+            }
+        }
+
+        if root.full-screen: Button {
+            x: root.width - self.width - 20px;
+            y: 20px;
+            text: "Exit fullscreen (Esc)";
+            clicked => {
+                root.toggle-full-screen();
             }
         }
     }

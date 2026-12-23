@@ -27,4 +27,4 @@ pub use color::Color;
 pub use geometry::Slice;
 pub use item::{Item, MAX_WEIGHT, MIN_WEIGHT, is_valid_name};
 pub use spin::SPIN_DURATION;
-pub use wheel::{AddError, SpinState, SpinWheel};
+pub use wheel::{AddError, AfterWin, REMOVAL_DELAY, SpinState, SpinWheel, WinnerStatus};
