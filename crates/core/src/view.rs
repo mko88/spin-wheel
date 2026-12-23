@@ -164,16 +164,22 @@ impl WheelView {
             }));
         }
 
-        // The rotation that keeps the pointer on the centre of the winner. Without
-        // one, the wheel does not turn.
+        // The rotation that keeps the pointer on the centre of the item where it
+        // comes to rest. If it was elsewhere, it goes there the shorter way.
         let turn = self.turn * (1.0 - t);
-        let on_winner = wheel.last_winner().and_then(|id| {
+        let on_item = wheel.under_pointer().and_then(|id| {
             let share = self.shares.iter().find(|s| s.id == id)?;
             Some(share.to.label - share.from.label)
         });
-        let wanted = on_winner.unwrap_or(turn);
+        let wanted = on_item.unwrap_or(turn);
         let exact = old_angle + turn - self.angle;
-        self.turn = wanted + (exact - wanted + 180.0).rem_euclid(360.0) - 180.0;
+        let off = (exact - wanted + 180.0).rem_euclid(360.0) - 180.0;
+        self.turn = wanted + off;
+        // From half a turn away both ways are as short: turn the wheel less.
+        let other = self.turn - 360.0 * off.signum();
+        if off.abs() > 180.0 - 1e-6 && other.abs() < self.turn.abs() {
+            self.turn = other;
+        }
         self.started = Some(now);
     }
 
@@ -502,18 +508,20 @@ mod tests {
         }
     }
 
-    /// Whether the pointer is on the centre of the slice, where its name is.
-    fn on_pointer(view: &WheelView, wheel: &SpinWheel, id: u64, now: Duration) -> bool {
+    /// Degrees from the centre of the slice, where its name is, to the pointer.
+    fn off_pointer(view: &WheelView, wheel: &SpinWheel, id: u64, now: Duration) -> f64 {
         let at = normalize(-view.angle(wheel, now));
-        view.slices(now).iter().any(|s| {
-            let off = (at - s.label + 180.0).rem_euclid(360.0) - 180.0;
-            s.id == id && off.abs() < 1e-6
-        })
+        let label = view.slice_of(id, now).unwrap().label;
+        (at - label + 180.0).rem_euclid(360.0) - 180.0
+    }
+
+    fn on_pointer(view: &WheelView, wheel: &SpinWheel, id: u64, now: Duration) -> bool {
+        off_pointer(view, wheel, id, now).abs() < 1e-6
     }
 
     #[test]
     fn random_edits_flow_from_what_is_shown() {
-        let mut moved_with_winner = 0;
+        let (mut stayed, mut slid) = (0, 0);
         for seed in 0..150 {
             let mut random = fastrand::Rng::with_seed(seed);
             let mut w = SpinWheel::with_names(["a", "b", "c", "d", "e", "f"]);
@@ -523,7 +531,6 @@ mod tests {
                 let before = view.slices(now).len();
                 let (angle, slices) = (view.angle(&w, now), view.clone());
                 let slices = slices.slices(now);
-                let winner = w.winner_index().and_then(|i| w.item_id(i));
                 match random.u8(..10) {
                     0 | 1 => w.add_item("x").unwrap(),
                     2 | 3 if w.items().len() > 2 => {
@@ -546,28 +553,38 @@ mod tests {
                     _ => {}
                 }
                 view.sync(&w, now);
-                // Nothing jumps, and the shown winner stays at the pointer.
+                // Nothing jumps. The pointer stays on its item, or goes to the
+                // next one without turning back.
                 assert!(turned(view.angle(&w, now), angle) < 1e-6);
                 let after = view.slices(now);
                 assert!(after.len() >= before.min(2));
                 assert!(jump(&slices, &after) < 1e-6, "seed {seed} step {step}");
-                let shown = w.winner().is_some();
+                let rest = w.under_pointer().unwrap();
+                let mut off = off_pointer(&view, &w, rest, now);
                 for _ in 0..random.u32(..12) {
                     now += MS * 50;
                     assert_covers_the_circle(&view, now);
-                    if let Some(id) = winner.filter(|_| shown)
-                        && view.slices(now).iter().any(|s| s.id == id)
-                    {
-                        assert!(on_pointer(&view, &w, id, now), "seed {seed} step {step}");
-                        moved_with_winner += u32::from(view.is_moving(now));
+                    let next = off_pointer(&view, &w, rest, now);
+                    let nearer = next.abs() <= off.abs() + 1e-6;
+                    // Half a turn away, both ways are as short.
+                    let same_way = next * off > -1e-6 || off.abs() > 179.0;
+                    assert!(nearer && same_way, "seed {seed} step {step} {off} {next}");
+                    if view.is_moving(now) {
+                        *(if off.abs() < 1e-6 {
+                            &mut stayed
+                        } else {
+                            &mut slid
+                        }) += 1;
                     }
+                    off = next;
                 }
                 if !view.is_moving(now) {
                     assert_at_rest(&view, &w, now);
+                    assert!(on_pointer(&view, &w, rest, now), "seed {seed} step {step}");
                 }
             }
         }
-        assert!(moved_with_winner > 1000, "{moved_with_winner}");
+        assert!(stayed > 1000 && slid > 1000, "{stayed} {slid}");
     }
 
     /// Spins until the winner fits. Returns its landing time.
@@ -609,22 +626,70 @@ mod tests {
     }
 
     #[test]
-    fn automatic_removal_shrinks_the_winner_at_the_pointer() {
-        let mut w = SpinWheel::with_names(["a", "b", "c", "d", "e"]);
-        w.set_after_win(AfterWin::Remove, T0);
-        let end = T0 + w.start_spin(T0, 3).unwrap();
-        assert!(w.update(end));
-        let mut view = WheelView::new(&w, end);
-        let id = w.item_id(w.winner_index().unwrap()).unwrap();
-        assert_eq!(w.next_update(end), Some(EFFECT_DURATION));
-        let now = end + EFFECT_DURATION;
-        assert!(w.update(now));
-        assert!(w.big_result(now).is_none());
-        view.sync(&w, now);
-        assert_eq!(view.slice_of(id, now).unwrap().rest, 0.0);
-        for ms in 0..400 {
-            assert!(on_pointer(&view, &w, id, now + MS * ms));
+    fn the_wheel_turns_to_a_neighbour_while_the_gap_closes() {
+        for count in 2..12 {
+            for seed in 0..20 {
+                let mut w = SpinWheel::with_names(vec!["x"; count]);
+                w.set_after_win(AfterWin::Remove, T0);
+                let end = T0 + w.start_spin(T0, seed).unwrap();
+                assert!(w.update(end));
+                let mut view = WheelView::new(&w, end);
+                let id = w.winner_index().and_then(|i| w.item_id(i)).unwrap();
+                assert!(on_pointer(&view, &w, id, end));
+                assert_eq!(w.next_update(end), Some(EFFECT_DURATION));
+                let now = end + EFFECT_DURATION;
+                assert!(w.update(now));
+                assert!(w.big_result(now).is_none());
+                view.sync(&w, now);
+                assert_eq!(view.slice_of(id, now).unwrap().rest, 0.0);
+
+                // Together with the slices, and no longer.
+                assert_eq!(view.next_change(now), Some(RESIZE_DURATION));
+                let rest = w.under_pointer().unwrap();
+                assert_ne!(rest, id);
+                let mut off = off_pointer(&view, &w, rest, now);
+                assert!(off.abs() <= 180.0 / (count - 1) as f64 + 180.0 / count as f64);
+                for ms in 0..400 {
+                    let (from, to) = (now + MS * ms, now + MS * (ms + 1));
+                    let next = off_pointer(&view, &w, rest, to);
+                    assert!(next.abs() < off.abs(), "{count} {seed} {ms}");
+                    assert!(turned(view.angle(&w, to), view.angle(&w, from)) < 0.8);
+                    off = next;
+                }
+                assert!(on_pointer(&view, &w, rest, now + RESIZE_DURATION));
+                assert_at_rest(&view, &w, now + RESIZE_DURATION);
+            }
         }
-        assert_at_rest(&view, &w, now + RESIZE_DURATION);
+    }
+
+    #[test]
+    fn a_spin_while_the_wheel_turns_to_a_neighbour_does_not_jump() {
+        for seed in 0..60 {
+            for part in [1, 100, 200, 300, 399] {
+                let mut w = SpinWheel::with_names(["a", "b", "c", "d", "e"]);
+                let mut now = T0 + w.start_spin(T0, seed).unwrap();
+                assert!(w.update(now));
+                let mut view = WheelView::new(&w, now);
+                assert!(w.remove_winner());
+                view.sync(&w, now);
+                now += MS * part;
+                let (angle, slices) = (view.angle(&w, now), view.clone());
+                let length = w.start_spin(now, seed + 1).unwrap();
+                view.sync(&w, now);
+                assert!(turned(view.angle(&w, now), angle) < 1e-6);
+                assert!(jump(&slices.slices(now), &view.slices(now)) < 1e-6);
+                let end = now + length;
+                for _ in 0..450 {
+                    let before = view.angle(&w, now);
+                    now += MS;
+                    assert!(turned(view.angle(&w, now), before) < 4.0);
+                }
+                assert!(w.update(end));
+                view.sync(&w, end);
+                let winner = w.winner_index().and_then(|i| w.item_id(i)).unwrap();
+                assert!(on_pointer(&view, &w, winner, end));
+                assert_at_rest(&view, &w, end);
+            }
+        }
     }
 }

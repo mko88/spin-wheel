@@ -13,6 +13,8 @@ the app shows an error message and closes.
   press Space. The slice at the pointer on the right wins. Its name pops up over
   the wheel. If you press the button and change your mind, let go outside the
   wheel.
+- **At rest** the pointer is always on the middle of an item. When that item is
+  removed, the wheel turns gently to the one beside it. That is not a win.
 - **Close the winner**: click it, click the wheel or press Esc. This also
   ends the effect. If you were asked to keep or remove the item, closing keeps
   it. You do not have to close it: Space spins again at once.

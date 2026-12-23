@@ -2955,6 +2955,9 @@ mod tests {
         let shown = window.get_wheel_rotation();
         assert!(window.get_moving());
         assert!(far(shown, before), "{shown} {before}");
+        // Not like a win.
+        assert!(!window.get_big_result() && !window.get_animating());
+        assert!(window.get_winner_path().is_empty());
         std::thread::sleep(Duration::from_millis(250));
         i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(500));
         let end_angle = app.wheel.borrow().angle(app.now()) as f32;

@@ -44,7 +44,6 @@ pub(crate) fn slices(items: &[Item]) -> Vec<Slice> {
 }
 
 /// Item under the pointer when the wheel is turned by `rotation`.
-#[cfg(test)]
 pub(crate) fn slice_at(slices: &[Slice], rotation: f64) -> Option<usize> {
     let angle = normalize(-rotation);
     slices.iter().rfind(|s| s.start <= angle).map(|s| s.item)

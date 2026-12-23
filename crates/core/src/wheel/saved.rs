@@ -209,6 +209,7 @@ impl SpinWheel {
         if reader.repaired {
             wheel.separate_colors();
         }
+        wheel.settle(None);
         Ok(Loaded {
             wheel,
             repaired: reader.repaired,
