@@ -29,12 +29,14 @@ the app shows an error message and closes.
 - **Big result** (in Settings): turn the pop-up off to see the winner, with
   **Keep** and **Remove**, under the wheel instead.
 - **Preview** (in Settings): plays the current effect and pop-up without
-  spinning. The result does not change, and the pop-up closes by itself.
+  spinning. The result does not change, and the pop-up closes by itself. An
+  automatic removal waits until it has closed.
 - **Undo**: brings back the last removed item, or cancels a removal that is
-  about to happen. Colour and font come back too. The text next to the button names the item. Press it again
-  for earlier removals.
+  about to happen. Colour and font come back too. The text next to the button
+  names the item. Press it again for earlier removals.
 - **Redo**: removes again what undo brought back. The text next to the button
-  names the item. Removing or adding an item, or a reset, clears it.
+  names the item. Removing or adding an item, or a reset, clears it. If the
+  winner is about to be removed, it is removed at once.
 - **Reset**: brings back all items removed after a win. Items removed with
   **×** stay removed, and added items stay.
 - **Fullscreen**: shows only the wheel and the result.
@@ -59,9 +61,9 @@ the app shows an error message and closes.
 - Adding an item, or removing one with **×**, clears the shown result. If the
   winner is about to be removed, it is removed at once.
 - Changing **After a win** also applies to the winner shown, unless you have
-  already answered, undone or reset.
+  already answered, closed the big result, undone, redone or reset.
 - Names too long for a slice are shortened with "…". With very many items the
-  wheel shows colours only; the winner's name still appears under it.
+  wheel shows colours only; the winner's name still appears in the result.
 - **Help → About** shows the version and the Slint licence notice.
 
 | Key | Action |

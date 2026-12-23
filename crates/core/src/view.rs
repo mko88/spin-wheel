@@ -58,6 +58,19 @@ struct Share {
     leaving: bool,
 }
 
+impl Share {
+    fn shown(&self, t: f64) -> ShownSlice<'_> {
+        let span = self.from.towards(&self.to, t);
+        ShownSlice {
+            id: self.id,
+            item: &self.item,
+            start: span.start,
+            sweep: span.sweep,
+            label: span.label,
+        }
+    }
+}
+
 /// What to draw for a [`SpinWheel`]: slices move to their new places when
 /// items come or go.
 ///
@@ -170,17 +183,25 @@ impl WheelView {
         self.shares
             .iter()
             .filter(|s| moving || !s.leaving)
-            .map(|s| {
-                let span = s.from.towards(&s.to, t);
-                ShownSlice {
-                    id: s.id,
-                    item: &s.item,
-                    start: span.start,
-                    sweep: span.sweep,
-                    label: span.label,
-                }
-            })
+            .map(|s| s.shown(t))
             .collect()
+    }
+
+    /// One of [`slices`](Self::slices), without working out the others.
+    pub fn slice(&self, index: usize, now: Duration) -> Option<ShownSlice<'_>> {
+        let share = if self.is_moving(now) {
+            self.shares.get(index)
+        } else {
+            self.shares.iter().filter(|s| !s.leaving).nth(index)
+        };
+        Some(share?.shown(self.progress(now)))
+    }
+
+    /// The slice of one item.
+    pub fn slice_of(&self, id: u64, now: Duration) -> Option<ShownSlice<'_>> {
+        let share = self.shares.iter().find(|s| s.id == id)?;
+        let shown = !share.leaving || self.is_moving(now);
+        shown.then(|| share.shown(self.progress(now)))
     }
 
     /// Rotation to draw `wheel` with, in `0.0..360.0`.
@@ -244,7 +265,10 @@ mod tests {
     fn assert_covers_the_circle(view: &WheelView, now: Duration) {
         let slices = view.slices(now);
         let mut end = 0.0;
-        for s in &slices {
+        assert_eq!(view.slice(slices.len(), now), None);
+        for (i, s) in slices.iter().enumerate() {
+            assert_eq!(view.slice(i, now), Some(*s));
+            assert_eq!(view.slice_of(s.id, now), Some(*s));
             assert!((s.start - end).abs() < 1e-6 && s.sweep >= 0.0, "{s:?}");
             end = s.start + s.sweep;
         }
@@ -253,6 +277,12 @@ mod tests {
 
     fn assert_at_rest(view: &WheelView, wheel: &SpinWheel, now: Duration) {
         assert!(!view.is_moving(now));
+        for (i, s) in view.slices(now).iter().enumerate() {
+            assert_eq!(view.slice(i, now), Some(*s));
+        }
+        for s in view.shares.iter().filter(|s| s.leaving) {
+            assert_eq!(view.slice_of(s.id, now), None);
+        }
         let shown: Vec<_> = view
             .slices(now)
             .iter()
@@ -497,10 +527,12 @@ mod tests {
                         w.remove_item(random.usize(..w.items().len())).unwrap();
                     }
                     4 => drop(w.undo()),
-                    5 if w.items().len() > 2 => drop(w.redo()),
+                    5 if w.items().len() > 3 => drop(w.redo()),
                     6 => drop(w.reset()),
                     7 if w.items().len() > 2 => drop(w.remove_winner()),
-                    8 => {
+                    8 if w.items().len() > 2 => {
+                        let modes = [AfterWin::Ask, AfterWin::Remove];
+                        w.set_after_win(modes[random.usize(..2)], now);
                         let length = w.start_spin(now, random.u64(..)).unwrap();
                         view.sync(&w, now);
                         now += length;

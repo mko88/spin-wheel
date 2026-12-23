@@ -27,3 +27,5 @@ slint-build = "1.19.1"
 
 [dev-dependencies]
 i-slint-backend-testing = "=1.19.1"
+i-slint-core = "=1.19.1"
+vtable = "0.5"

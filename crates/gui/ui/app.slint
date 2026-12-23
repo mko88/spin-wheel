@@ -418,8 +418,7 @@ export component AppWindow inherits Window {
     out property <int> focused-swatch: -1;
     out property <bool> style-focused: root.focused-swatch >= 0 || more-colors.has-focus || font.has-focus || defaults.has-focus;
     out property <bool> name-focused: name-edit.has-focus;
-    out property <length> effects-width: effects.width;
-    out property <length> effects-height: effects.height;
+    out property <angle> wheel-rotation: wheel.rotation;
     out property <length> wheel-width: wheel.width;
     out property <length> wheel-height: wheel.height;
 
@@ -616,7 +615,7 @@ export component AppWindow inherits Window {
                     }
                 }
 
-                effects := EffectOverlay {
+                EffectOverlay {
                     // Without a size the overlay is as large as its content: 0.
                     width: 100%;
                     height: 100%;

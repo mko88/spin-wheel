@@ -290,7 +290,8 @@ impl SpinWheel {
     }
 
     /// Also applies to the winner shown, until it is settled by an answer, a
-    /// removal, or an undo or reset that finds it kept or about to be removed.
+    /// removal, closing its big result, or an undo, redo or reset that finds it
+    /// kept or about to be removed.
     /// Changing to [`AfterWin::Remove`] starts the full delay.
     pub fn set_after_win(&mut self, after_win: AfterWin, now: Duration) {
         if after_win == self.after_win {
@@ -392,12 +393,17 @@ impl SpinWheel {
     }
 
     /// Removes the item restored or kept by the last undo again. Returns the
-    /// item. A new removal, an added item and a reset leave nothing to redo.
+    /// item. A pending removal of another item happens first. A new removal, an
+    /// added item and a reset leave nothing to redo.
     pub fn redo(&mut self) -> Option<Item> {
         if !self.can_redo() {
             return None;
         }
         let Undone { id, after_win } = self.undone.pop()?;
+        let pending = self.removing().filter(|p| *p != id);
+        if pending.is_some() {
+            self.finish_removal();
+        }
         if let Phase::Finished {
             id: winner,
             status,
@@ -409,9 +415,13 @@ impl SpinWheel {
             *status = WinnerStatus::Removed;
             *settled = true;
         }
+        self.settle_kept();
         self.end_celebration_unless_asking();
         let item = self.detach(id, after_win);
         self.point_at_winner();
+        if let Some(removed) = pending {
+            self.close_at_pointer(removed);
+        }
         item
     }
 
@@ -474,6 +484,13 @@ impl SpinWheel {
         }
     }
 
+    /// Turns the wheel so that the pointer is where the slice of a removed
+    /// item closes.
+    fn close_at_pointer(&mut self, id: u64) {
+        let next = self.slices().into_iter().find(|s| self.ids[s.item] > id);
+        self.rotation = normalize(-next.map_or(0.0, |s| s.start));
+    }
+
     /// Carries out a pending removal now. Returns false if there is none.
     fn finish_removal(&mut self) -> bool {
         let Some(removing) = self.removing() else {
@@ -508,9 +525,7 @@ impl SpinWheel {
             && *winner == id
         {
             shown.clone_from(&item);
-            // The slice closes at the pointer.
-            let next = self.slices().into_iter().find(|s| s.item >= index);
-            self.rotation = normalize(-next.map_or(0.0, |s| s.start));
+            self.close_at_pointer(id);
         }
         self.removals.push(Removal {
             id,
@@ -641,7 +656,9 @@ impl SpinWheel {
                     .celebration
                     .as_ref()
                     .is_some_and(|c| c.has_big_result());
-                since + if big { EFFECT_DURATION } else { REMOVAL_DELAY }
+                let due = since + if big { EFFECT_DURATION } else { REMOVAL_DELAY };
+                let preview = self.preview.as_ref().and_then(|p| p.big_result_end());
+                preview.map_or(due, |end| due.max(end))
             }
             _ => return None,
         };
@@ -683,8 +700,9 @@ impl SpinWheel {
     }
 
     /// Plays the current look without a spin, for a moment in place of what is
-    /// showing. The result stays as it is. Shows the winner if there is one, otherwise the first item. False during a
-    /// spin.
+    /// showing. The result stays as it is; a pending removal waits for the big
+    /// result of the preview to close. Shows the winner if there is one,
+    /// otherwise the first item. False during a spin.
     pub fn preview_win(&mut self, now: Duration, seed: u64) -> bool {
         if !self.can_edit() {
             return false;
@@ -703,11 +721,14 @@ impl SpinWheel {
     pub fn dismiss(&mut self, now: Duration) -> bool {
         let showing = self.is_celebrating(now);
         if self.preview.take().is_some_and(|p| p.is_showing(now)) {
+            // A removal may have been waiting for it.
+            self.update(now);
             return true;
         }
         if self.celebration.take().is_some_and(|c| c.has_big_result()) {
             self.answer(WinnerStatus::Kept);
             self.finish_removal();
+            self.settle_kept();
         }
         showing
     }
@@ -736,11 +757,12 @@ impl SpinWheel {
         matches!(self.phase, Phase::Finished { big: true, .. })
     }
 
+    /// A preview without a big result leaves that of a win in place.
     pub fn big_result(&self, now: Duration) -> Option<BigResult<'_>> {
-        let celebration = self.showing(now)?;
-        if !celebration.shows_big_result(now) {
-            return None;
-        }
+        let celebration = [&self.preview, &self.celebration]
+            .into_iter()
+            .flatten()
+            .find(|c| c.shows_big_result(now))?;
         let preview = celebration.preview();
         let stand_in = || {
             let preview = preview?;
@@ -1702,10 +1724,95 @@ mod tests {
         let later = end + EFFECT_DURATION * 5;
         w.set_after_win(AfterWin::Remove, later);
         assert_eq!(w.next_update(later), Some(EFFECT_DURATION));
-        w.set_after_win(AfterWin::Keep, later);
-        assert!(w.dismiss(later));
+    }
+
+    #[test]
+    fn a_closed_big_result_ignores_setting_changes() {
+        for by_redo in [false, true] {
+            for next in [AfterWin::Remove, AfterWin::Ask] {
+                let mut w = big_wheel(AfterWin::Keep);
+                w.remove_item(0).unwrap();
+                w.undo().unwrap();
+                let (_, end) = win(&mut w, T0, 1);
+                if by_redo {
+                    let winner = w.winner().unwrap().name.clone();
+                    assert_ne!(w.redo().unwrap().name, winner);
+                } else {
+                    assert!(w.dismiss(end));
+                }
+                assert!(!w.is_celebrating(end));
+                w.set_after_win(next, end);
+                assert_eq!(w.winner_status(), Some(WinnerStatus::Kept));
+                assert_eq!(w.next_update(end), None);
+            }
+        }
+    }
+
+    #[test]
+    fn a_pending_removal_waits_for_the_preview() {
+        for big in [true, false] {
+            for dismiss in [true, false] {
+                let mut w = if big { big_wheel } else { wheel }(AfterWin::Remove);
+                let (_, end) = win(&mut w, T0, 1);
+                w.set_win_look(WinLook::default());
+                let started = end + REMOVAL_DELAY - TICK;
+                assert!(w.preview_win(started, 1));
+                let closes = started + EFFECT_DURATION;
+                assert_eq!(w.next_update(started), Some(EFFECT_DURATION));
+                assert!(!w.update(closes - TICK));
+                assert!(w.big_result(closes - TICK).unwrap().preview);
+                if dismiss {
+                    assert!(w.dismiss(closes - TICK));
+                } else {
+                    assert!(w.update(closes));
+                }
+                assert_eq!(w.winner_status(), Some(WinnerStatus::Removed));
+                assert!(w.big_result(closes).is_none());
+            }
+        }
+        // Dismissed early, the removal keeps its own time.
+        let mut w = big_wheel(AfterWin::Remove);
+        let (_, end) = win(&mut w, T0, 1);
+        assert!(w.preview_win(end, 1) && w.dismiss(end));
+        assert_eq!(w.next_update(end), Some(EFFECT_DURATION));
+    }
+
+    #[test]
+    fn a_preview_without_a_big_result_does_not_hide_the_question() {
+        let mut w = big_wheel(AfterWin::Ask);
+        let (name, end) = win(&mut w, T0, 1);
+        w.set_win_look(WinLook {
+            big_result: false,
+            ..WinLook::default()
+        });
+        let later = end + EFFECT_DURATION;
+        assert!(w.preview_win(later, 1));
+        assert!(w.effect(later).is_some());
+        let big = w.big_result(later).unwrap();
+        assert!(!big.preview && big.item.name == name);
         w.set_after_win(AfterWin::Remove, later);
-        assert_eq!(w.next_update(later), Some(REMOVAL_DELAY));
+        assert_eq!(w.next_update(later), Some(EFFECT_DURATION));
+    }
+
+    #[test]
+    fn redo_finishes_the_pending_removal_of_another_winner() {
+        for big in [true, false] {
+            let mut w = if big { big_wheel } else { wheel }(AfterWin::Remove);
+            w.remove_item(0).unwrap();
+            w.undo().unwrap();
+            let (name, end) = win(&mut w, T0, 1);
+            assert_ne!(name, "a");
+            assert_eq!(w.redo().unwrap().name, "a");
+            assert_eq!(w.winner_status(), Some(WinnerStatus::Removed));
+            assert_eq!((w.next_update(end), w.items().len()), (None, 2));
+            assert!(!w.is_celebrating(end));
+            // The slice of the winner closes at the pointer.
+            let pointer = normalize(-w.angle(end));
+            assert!(w.slices().iter().any(|s| (s.start - pointer).abs() < 1e-6));
+            assert_eq!(w.undo().unwrap().name, "a");
+            assert_eq!(w.undo().unwrap().name, name);
+            assert_eq!(w.items().len(), 4);
+        }
     }
 
     #[test]
@@ -1997,7 +2104,7 @@ mod tests {
             let mut now = T0;
             for step in 0..600 {
                 now += Duration::from_millis(random.u64(..400));
-                match random.u8(..18) {
+                match random.u8(..19) {
                     0 | 1 => {
                         let name = format!("s{step}");
                         w.add_item(&name).unwrap();
@@ -2033,7 +2140,7 @@ mod tests {
                         }
                     }
                     6 => {
-                        now += EFFECT_DURATION;
+                        now += EFFECT_DURATION * 2;
                         w.update(now);
                         if ledger.pending.is_some() {
                             ledger.settle();
@@ -2090,6 +2197,13 @@ mod tests {
                     15 | 16 => {
                         let redone = w.redo().map(|i| ledger.find(&i.name));
                         let entry = ledger.undone.pop();
+                        if entry.is_some() && w.after_win() != AfterWin::Ask {
+                            if ledger.pending != entry.map(|(index, _)| index) {
+                                ledger.settle();
+                            }
+                            ledger.open = None;
+                            ledger.pending = None;
+                        }
                         assert_eq!(redone, entry.map(|(index, _)| index));
                         if let Some((index, _)) = entry {
                             ledger.all[index].1 = false;
@@ -2101,12 +2215,14 @@ mod tests {
                         }
                     }
                     17 => {
-                        let closes = w.big_result(now).is_some();
+                        let closes = w.big_result(now).is_some_and(|b| !b.preview);
                         w.dismiss(now);
-                        if closes && w.after_win() != AfterWin::Keep {
+                        let removed = w.winner_status() == Some(WinnerStatus::Removed);
+                        if closes || (removed && ledger.pending.is_some()) {
                             ledger.settle();
                         }
                     }
+                    18 => assert!(w.preview_win(now, random.u64(..))),
                     12.. if !w.items().is_empty() => {
                         let index = random.usize(..w.items().len());
                         let id = w.item_id(index).unwrap();
@@ -2137,6 +2253,14 @@ mod tests {
                     ledger.settle();
                 }
                 assert_neighbours_differ(&w);
+                if w.is_big_win() && w.big_result(now).is_none() {
+                    for mode in [AfterWin::Ask, AfterWin::Remove, AfterWin::Keep] {
+                        let mut w = w.clone();
+                        w.set_after_win(mode, now);
+                        let status = w.winner_status().unwrap();
+                        assert!(matches!(status, WinnerStatus::Kept | WinnerStatus::Removed));
+                    }
+                }
                 let fields = |i: &Item| {
                     let color = i.color_chosen.then_some(i.color);
                     let font = i.font.clone();

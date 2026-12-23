@@ -4008,10 +4008,12 @@ version = "0.0.0"
 dependencies = [
  "fastrand",
  "i-slint-backend-testing",
+ "i-slint-core",
  "raw-window-handle",
  "slint",
  "slint-build",
  "spin-wheel-core",
+ "vtable",
  "windows 0.101.0",
 ]
 

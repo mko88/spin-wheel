@@ -240,9 +240,7 @@ fn slice_view(slice: &ShownSlice) -> SliceView {
 /// Outline of the winning slice, empty when there is none.
 fn winner_path(view: &WheelView, wheel: &SpinWheel, now: Duration) -> SharedString {
     let id = wheel.winner_index().and_then(|i| wheel.item_id(i));
-    let slices = view.slices(now);
-    let slice = slices.iter().find(|s| Some(s.id) == id);
-    slice
+    id.and_then(|id| view.slice_of(id, now))
         .map(|s| path::slice_path(s.start, s.sweep, PATH_RADIUS))
         .unwrap_or_default()
         .into()
@@ -327,11 +325,11 @@ fn main() -> ExitCode {
 }
 
 fn run() -> Result<(), slint::PlatformError> {
-    let (window, _app) = create()?;
+    let (window, _app) = create(Instant::now())?;
     window.run()
 }
 
-fn create() -> Result<(AppWindow, Rc<App>), slint::PlatformError> {
+fn create(clock: Instant) -> Result<(AppWindow, Rc<App>), slint::PlatformError> {
     let window = AppWindow::new()?;
     window.set_version(VERSION.into());
 
@@ -339,7 +337,7 @@ fn create() -> Result<(AppWindow, Rc<App>), slint::PlatformError> {
     let app = Rc::new(App {
         view: RefCell::new(WheelView::new(&wheel, Duration::ZERO)),
         wheel: RefCell::new(wheel),
-        clock: Instant::now(),
+        clock,
         timer: Timer::default(),
         shown: RefCell::new(None),
         slices: RefCell::default(),
@@ -354,9 +352,10 @@ fn create() -> Result<(AppWindow, Rc<App>), slint::PlatformError> {
     let a = app.clone();
     window.on_frame_slice(move |index, _| {
         let view = a.view.borrow();
-        let slices = view.slices(a.now());
-        let slice = usize::try_from(index).ok().and_then(|i| slices.get(i));
-        slice.map(slice_view).unwrap_or_default()
+        let slice = usize::try_from(index)
+            .ok()
+            .and_then(|i| view.slice(i, a.now()));
+        slice.as_ref().map(slice_view).unwrap_or_default()
     });
     let a = app.clone();
     window.on_frame_winner_path(move |_| winner_path(&a.view.borrow(), &a.wheel.borrow(), a.now()));
@@ -512,8 +511,14 @@ fn create() -> Result<(AppWindow, Rc<App>), slint::PlatformError> {
 
 #[cfg(test)]
 mod tests {
+    use std::ops::ControlFlow;
+
+    use i_slint_core::item_tree::{ItemRc, ItemTreeVTable, ParentItemTraversalMode};
+    use i_slint_core::items::{Clip, ComplexText, ItemVTable, Path, SimpleText};
+    use i_slint_core::window::WindowInner;
     use slint::Model;
     use slint::platform::{Key, WindowEvent};
+    use vtable::{HasStaticVTable, VRcMapped};
 
     use super::*;
 
@@ -522,7 +527,8 @@ mod tests {
             static INIT: () = i_slint_backend_testing::init_no_event_loop();
         }
         INIT.with(|()| ());
-        let (window, app) = create().unwrap();
+        let started = Instant::now() - Duration::from_secs(60);
+        let (window, app) = create(started).unwrap();
         window.show().unwrap();
         window
             .window()
@@ -546,8 +552,10 @@ mod tests {
     fn win(app: &Rc<App>, after_win: AfterWin) {
         app.act(|wheel, now| {
             wheel.set_after_win(after_win, now);
-            let length = wheel.start_spin(now, 1).unwrap();
-            assert!(wheel.update(now + length));
+            let mut trial = wheel.clone();
+            let length = trial.start_spin(now, 1).unwrap();
+            wheel.start_spin(now - length, 1).unwrap();
+            assert!(wheel.update(now));
         });
         settle();
     }
@@ -574,27 +582,116 @@ mod tests {
         panic!("not reached");
     }
 
+    /// Every item of one kind in the window.
+    fn all<T: HasStaticVTable<ItemVTable>>(
+        window: &AppWindow,
+    ) -> Vec<(ItemRc, VRcMapped<ItemTreeVTable, T>)> {
+        let found = RefCell::new(Vec::new());
+        let root = WindowInner::from_pub(window.window()).component();
+        ItemRc::new_root(root).visit_descendants(|item| {
+            if let Some(typed) = item.downcast::<T>() {
+                found.borrow_mut().push((item.clone(), typed));
+            }
+            ControlFlow::<()>::Continue(())
+        });
+        found.into_inner()
+    }
+
+    /// How often a visible text starts with `start`.
+    fn count_text(window: &AppWindow, start: &str) -> usize {
+        let simple = all::<SimpleText>(window)
+            .into_iter()
+            .map(|(item, t)| (item, t.as_pin_ref().text()));
+        let complex = all::<ComplexText>(window)
+            .into_iter()
+            .map(|(item, t)| (item, t.as_pin_ref().text()));
+        simple
+            .chain(complex)
+            .filter(|(item, text)| text.starts_with(start) && item.is_visible())
+            .count()
+    }
+
     #[test]
     fn effects_are_drawn_over_the_whole_wheel() {
-        let (window, app) = open();
-        for preview in [false, true] {
-            if preview {
-                app.act(|wheel, now| wheel.preview_win(now, 1));
-            } else {
-                win(&app, AfterWin::Ask);
+        for (effect, layers) in [(1, 8), (2, 8), (3, 2)] {
+            for preview in [false, true] {
+                let (window, app) = open();
+                window.invoke_win_look_changed(effect, 1, true);
+                if preview {
+                    window.invoke_preview();
+                } else {
+                    win(&app, AfterWin::Ask);
+                }
+                std::thread::sleep(Duration::from_millis(600));
+                settle();
+                let paths: Vec<_> = all::<Path>(&window)
+                    .into_iter()
+                    // Not slices or the pointer.
+                    .filter(|(_, p)| ![200.0, 38.0].contains(&p.as_pin_ref().viewbox_width()))
+                    .collect();
+                assert_eq!(paths.len(), layers);
+                let mut drawn = 0;
+                for (item, path) in &paths {
+                    let size = item.geometry().size;
+                    assert!(size.width >= window.get_wheel_width() && size.width > 300.0);
+                    assert!(size.height >= window.get_wheel_height() && size.height > 300.0);
+                    let parent = item
+                        .parent_item(ParentItemTraversalMode::StopAtPopups)
+                        .unwrap();
+                    assert!(parent.downcast::<Clip>().is_some());
+                    assert_eq!(parent.geometry().size, size);
+                    assert!(item.is_visible());
+                    let events = path.as_pin_ref().fitted_path_events(item);
+                    drawn += usize::from(events.is_some_and(|(_, e)| e.iter().count() > 0));
+                }
+                // One firework burst, and so one colour, at this moment.
+                assert!(
+                    drawn >= if effect == 2 { 1 } else { layers },
+                    "{effect} {drawn}"
+                );
             }
-            let (width, height) = (window.get_effects_width(), window.get_effects_height());
-            assert!(
-                width >= window.get_wheel_width() && width > 300.0,
-                "{width}"
-            );
-            assert!(
-                height >= window.get_wheel_height() && height > 300.0,
-                "{height}"
-            );
-            assert!(window.get_animating());
-            assert_eq!(window.get_effect_colors().row_count(), 8);
         }
+    }
+
+    #[test]
+    fn the_result_is_shown_once() {
+        for big in [true, false] {
+            let (window, app) = open();
+            window.invoke_win_look_changed(0, 1, big);
+            win(&app, AfterWin::Ask);
+            assert_eq!(window.get_big_result(), big);
+            for text in ["Winner", "Keep", "Remove"] {
+                assert_eq!(count_text(&window, text), 1, "{big} {text}");
+            }
+            press(&window, Key::Escape);
+            let left = usize::from(!big);
+            for text in ["Winner", "Keep", "Remove"] {
+                assert_eq!(count_text(&window, text), left, "{big} {text}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_wheel_turns_while_slices_move() {
+        let (window, app) = open();
+        win(&app, AfterWin::Ask);
+        let before = window.get_wheel_rotation();
+        // The winner's slice closes at the pointer.
+        assert!(app.act(|wheel, _| wheel.remove_winner()));
+        let far = |a: f32, b: f32| {
+            let apart = (a - b).rem_euclid(360.0);
+            apart.min(360.0 - apart) > 1.0
+        };
+        std::thread::sleep(Duration::from_millis(200));
+        settle();
+        let shown = window.get_wheel_rotation();
+        assert!(window.get_moving());
+        assert!(far(shown, before), "{shown} {before}");
+        std::thread::sleep(Duration::from_millis(250));
+        i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(500));
+        let end_angle = app.wheel.borrow().angle(app.now()) as f32;
+        assert!(far(shown, end_angle), "{shown} {end_angle}");
+        assert!(!far(window.get_wheel_rotation(), end_angle));
     }
 
     #[test]

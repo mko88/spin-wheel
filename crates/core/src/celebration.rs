@@ -111,6 +111,11 @@ impl Celebration {
         self.big_result && (self.preview.is_none() || self.elapsed(now) < EFFECT_DURATION)
     }
 
+    /// When the big result closes by itself.
+    pub fn big_result_end(&self) -> Option<Duration> {
+        (self.big_result && self.preview.is_some()).then_some(self.started + EFFECT_DURATION)
+    }
+
     pub fn preview(&self) -> Option<&Preview> {
         self.preview.as_ref()
     }
