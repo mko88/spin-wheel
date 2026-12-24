@@ -68,6 +68,22 @@ the app shows an error message and closes.
   If the winner is about to be removed, redoing a removal removes it at once.
 - **Reset**: brings back all items removed after a win. Items removed with
   **×** stay removed, and added items stay.
+- **Wheels**: opens your saved wheels, also from **File → Saved wheels**;
+  **Items** goes back.
+  - **Save**: type a name for the wheel you have now, then press Enter or
+    **Save**. Its items and all **Settings** are saved. Items removed after a win
+    are saved too, items removed with **×** are not.
+  - **Load**: puts a saved wheel in place of the one you have now, with all its
+    items. Spinning and changing it leaves the saved one as it is, so you can
+    load it again as often as you like. The app asks first if the wheel you have
+    now is not saved. Undo does not bring that one back.
+  - **Replace**: appears instead of **Save** when a saved wheel has that name
+    already. It saves the wheel you have now in its place. Upper and lower case
+    make no difference. After loading, the name is filled in for you.
+  - **×** deletes a saved wheel, after asking.
+  - **in use** marks a saved wheel that is the same as the one you have now, not
+    counting items removed after a win.
+  - Wheels cannot be loaded while the wheel is spinning.
 - **Fullscreen**: shows only the wheel and the winner, without buttons. Press
   Z to undo, Y to redo, and Esc or F11 to leave.
 - **Add an item**: type a name in the box on the right, then press Enter or
@@ -116,7 +132,7 @@ the app shows an error message and closes.
 | K, R | Keep or remove the winner, when asked |
 | F2 | Change the text of the item whose row has the focus |
 | F11 | Enter or leave fullscreen |
-| Esc | Cancel a text change; close the winner and effect; otherwise leave fullscreen |
+| Esc | Cancel a text change or a question about a saved wheel; close the winner and effect; otherwise leave fullscreen |
 
 ## What is saved
 
@@ -127,6 +143,8 @@ Changes are saved by themselves within two seconds, and when the app closes:
   **Amount** and the **Spin** settings
 - removed items, so **Undo** and **Reset** still work the next time
 
+Saved wheels are written at once when you save, replace or delete one.
+
 Not saved: what **Redo** would do, undoing a changed text (the new text itself
 is saved), the shown result and the position of the
 wheel. Closing the app while an item is about to be removed removes it. Closing
@@ -135,7 +153,11 @@ nothing.
 
 The file is `%APPDATA%\spin-wheel\wheel.json`. To start over with the sample
 items, close the app and delete the file. A list that you empty yourself stays
-empty.
+empty. The saved wheels are in `saved-wheels.json` in the same folder. Copy that
+file to use them on another computer.
+
+The following goes for both files. Without a usable `saved-wheels.json` the list
+of saved wheels is empty instead of showing sample items.
 
 - If the file is damaged, the app keeps it as `wheel-damaged-1.json` (or the
   next free number) in the same folder and tells you. It uses the parts that it
@@ -150,7 +172,8 @@ empty.
 - If no file was found at the start, for example because a network folder was
   offline, and there is one by the first save, the app keeps it, tells you and
   stops saving. Start the app again to use it.
-- If the app runs twice, the copy that saves last wins.
+- If the app runs twice, the copy that saves last wins. This also goes for the
+  whole list of saved wheels.
 
 ## Building
 

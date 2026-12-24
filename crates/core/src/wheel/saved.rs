@@ -43,6 +43,13 @@ impl SpinWheel {
     /// done, an open question as "keep". Changed names, redo, the result and the
     /// rotation are left out of the history. Equal text means that there is nothing new to save.
     pub fn to_json(&self) -> String {
+        let mut saved = self.to_value();
+        saved["version"] = VERSION.into();
+        format!("{saved:#}\n")
+    }
+
+    /// Settings, items and removals.
+    pub(super) fn to_value(&self) -> Value {
         let mut wheel = self.clone();
         wheel.finish_removal();
         let mut removed_ids: Vec<u64> = wheel.removals().map(|r| r.id).collect();
@@ -64,8 +71,7 @@ impl SpinWheel {
             .collect();
         let look = wheel.win_look;
         let spin = wheel.spin_look;
-        let saved = json!({
-            "version": VERSION,
+        json!({
             "settings": {
                 "after_win": name_of(&AFTER_WIN, wheel.after_win),
                 "effect": name_of(&EFFECTS, look.effect),
@@ -77,21 +83,17 @@ impl SpinWheel {
                 "spin_slowdown": spin.slowdown.level(),
             },
             "wheel": { "items": items, "removed": removed },
-        });
-        format!("{saved:#}\n")
+        })
     }
 
     /// Reads the text of [`to_json`](Self::to_json). Invalid parts do not
     /// affect the others.
     pub fn from_json(text: &str) -> Result<Loaded, LoadError> {
-        // Some editors add a byte-order mark.
-        let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-        let saved: Value = serde_json::from_str(text).map_err(|_| LoadError::Broken)?;
-        match saved["version"].as_u64() {
-            Some(VERSION) => {}
-            Some(version) if version > VERSION => return Err(LoadError::NewerVersion),
-            _ => return Err(LoadError::Broken),
-        }
+        Self::from_value(&parse(text, VERSION)?)
+    }
+
+    /// Reads the outcome of [`to_value`](Self::to_value).
+    pub(super) fn from_value(saved: &Value) -> Result<Loaded, LoadError> {
         let items = saved["wheel"]["items"]
             .as_array()
             .ok_or(LoadError::Broken)?;
@@ -214,6 +216,18 @@ impl SpinWheel {
             wheel,
             repaired: reader.repaired,
         })
+    }
+}
+
+/// Refuses text of another version than `current`.
+pub(super) fn parse(text: &str, current: u64) -> Result<Value, LoadError> {
+    // Some editors add a byte-order mark.
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let saved: Value = serde_json::from_str(text).map_err(|_| LoadError::Broken)?;
+    match saved["version"].as_u64() {
+        Some(version) if version == current => Ok(saved),
+        Some(version) if version > current => Err(LoadError::NewerVersion),
+        _ => Err(LoadError::Broken),
     }
 }
 

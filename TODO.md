@@ -1,6 +1,7 @@
 # Later milestones
 
-- Two running copies overwrite each other's saved wheel: the last to save wins
+- Two running copies overwrite each other's wheel and list of saved wheels: the
+  last to save wins
 - Each removal stays in the file until it is undone or reset
 - When Windows shuts down or signs out, changes of the last two seconds can be
   lost: the app does not handle the end of the session
@@ -10,6 +11,5 @@
 - Animate the list row when an item is removed
 - Sound
 - Light/dark theme switch and palettes
-- Multiple saved wheels
 - Winner history
 - An exe manifest for modern-looking native dialogs

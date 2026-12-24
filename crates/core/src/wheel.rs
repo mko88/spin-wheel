@@ -1,7 +1,9 @@
+mod library;
 mod saved;
 
 use std::time::Duration;
 
+pub use library::{LoadedWheels, SavedWheel, SavedWheels};
 pub use saved::{LoadError, Loaded};
 
 use crate::celebration::{BigResult, Celebration, Preview, WinLook};

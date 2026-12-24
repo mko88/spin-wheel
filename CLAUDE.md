@@ -49,9 +49,12 @@ The UI must be replaceable without rewriting logic.
 - At most three bright flashes (large bursts, bolts) start in any second. Each
   stays local and fades out without flickering.
 - Effect motion is a closed-form function of seed and elapsed time.
+- `SavedWheels` is the list of named wheels for reuse. An entry has the items and
+  settings as before the first win, no history. `SpinWheel::load` gives its items
+  new ids. The list has its own file, saved at once, not by the timers.
 - `to_json` and `from_json` turn the saved state into text and back; the text has
   a format version. Core never touches files. `crates/gui/src/store.rs` owns the
-  file, writes it on its own thread and never overwrites one it could not read, or
+  files, writes each on its own thread and never overwrites one it could not read, or
   one that appeared after none was found.
   Tests pass in a temp folder.
 - Core must compile for `wasm32-unknown-unknown`; `-Full` checks it.

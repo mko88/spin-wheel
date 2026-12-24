@@ -15,6 +15,19 @@ export enum ResultKind {
 enum PanelPage {
     items,
     settings,
+    wheels,
+}
+
+// Asked in the row of a saved wheel.
+enum WheelQuestion {
+    none,
+    load,
+    delete,
+}
+
+struct SavedWheelView {
+    name: string,
+    details: string,
 }
 
 struct SwatchView {
@@ -630,6 +643,110 @@ component ItemRow {
     }
 }
 
+component SavedWheelRow {
+    in property <SavedWheelView> wheel;
+    in property <bool> can-load;
+    in property <bool> can-delete;
+    in property <WheelQuestion> question;
+    // Of any control in the row.
+    out property <bool> has-focus: load-button.has-focus || delete-button.has-focus || root.answer-focused;
+    private property <bool> answer-focused;
+    callback load();
+    callback delete();
+    callback confirm();
+    callback cancel();
+
+    height: content.preferred-height;
+
+    changed question => {
+        if root.question == WheelQuestion.none {
+            root.answer-focused = false;
+        }
+    }
+
+    content := VerticalLayout {
+        spacing: 8px;
+        HorizontalLayout {
+            spacing: 8px;
+            VerticalLayout {
+                horizontal-stretch: 1;
+                alignment: center;
+                Text {
+                    min-width: 0px;
+                    text: root.wheel.name;
+                    color: Palette.foreground;
+                    font-size: 14px;
+                    wrap: word-wrap;
+                }
+                Text {
+                    min-width: 0px;
+                    text: root.wheel.details;
+                    color: Palette.foreground;
+                    opacity: 0.7;
+                    font-size: 12px;
+                    wrap: word-wrap;
+                }
+            }
+            VerticalLayout {
+                alignment: start;
+                load-button := Button {
+                    text: "Load";
+                    enabled: root.can-load;
+                    accessible-label: "Load " + root.wheel.name;
+                    clicked => {
+                        root.load();
+                    }
+                }
+            }
+            VerticalLayout {
+                alignment: start;
+                delete-button := Button {
+                    text: "×";
+                    enabled: root.can-delete;
+                    accessible-label: "Delete " + root.wheel.name;
+                    clicked => {
+                        root.delete();
+                    }
+                }
+            }
+        }
+        if root.question != WheelQuestion.none: VerticalLayout {
+            spacing: 8px;
+            Text {
+                min-width: 0px;
+                text: root.question == WheelQuestion.load ? "The wheel you have now is not saved. Replace it?" : "Delete this saved wheel for good?";
+                color: Palette.foreground;
+                font-size: 13px;
+                wrap: word-wrap;
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                yes := Button {
+                    horizontal-stretch: 1;
+                    text: root.question == WheelQuestion.load ? "Replace it" : "Delete it";
+                    enabled: root.question == WheelQuestion.load ? root.can-load : root.can-delete;
+                    changed has-focus => {
+                        root.answer-focused = self.has-focus || no.has-focus;
+                    }
+                    clicked => {
+                        root.confirm();
+                    }
+                }
+                no := Button {
+                    horizontal-stretch: 1;
+                    text: "Cancel";
+                    changed has-focus => {
+                        root.answer-focused = self.has-focus || yes.has-focus;
+                    }
+                    clicked => {
+                        root.cancel();
+                    }
+                }
+            }
+        }
+    }
+}
+
 export component AppWindow inherits Window {
     in property <string> version;
     in property <[ItemView]> items;
@@ -700,6 +817,12 @@ export component AppWindow inherits Window {
     // Empty while saving works.
     out property <string> save-error;
     out property <bool> message-focused;
+    in property <[SavedWheelView]> saved-wheels;
+    // False when their file cannot be used.
+    in property <bool> can-save-wheels;
+    // Loading another wheel loses nothing.
+    in property <bool> wheel-is-saved;
+    in-out property <string> wheel-name;
 
     pure callback frame-angle(duration) -> float;
     pure callback frame-slice(int, duration) -> SliceView;
@@ -743,6 +866,11 @@ export component AppWindow inherits Window {
     callback undo();
     callback redo();
     callback reset();
+    // The number of saved wheels only makes bindings follow it.
+    pure callback is-wheel-name-taken(string, int) -> bool;
+    callback save-wheel(string);
+    callback load-wheel(int);
+    callback delete-wheel(int);
 
     // Place of the focused row in the list.
     private property <length> focused-top;
@@ -758,8 +886,12 @@ export component AppWindow inherits Window {
     // the places of its rows after each layout.
     private property <int> opening;
     private property <bool> asking: root.big-result && !root.big-preview && root.result == ResultKind.asking;
-    private property <bool> typing: root.name-focused || root.edit-focused;
+    private property <bool> typing: root.name-focused || root.edit-focused || root.wheel-name-focused;
     private property <PanelPage> page: PanelPage.items;
+    private property <WheelQuestion> wheel-question;
+    // The saved wheel it is about.
+    private property <int> asked-wheel: -1;
+    out property <bool> wheel-name-focused: wheel-name-edit.has-focus;
     // -1 for none.
     in-out property <int> focused-row: -1;
     out property <bool> name-focused: name-edit.has-focus;
@@ -912,7 +1044,52 @@ export component AppWindow inherits Window {
     }
 
     public function show-settings() {
-        root.page = PanelPage.settings;
+        root.show-page(PanelPage.settings);
+    }
+
+    public function show-wheels() {
+        root.show-page(PanelPage.wheels);
+    }
+
+    function show-page(page: PanelPage) {
+        root.focus-main();
+        root.ask-wheel(WheelQuestion.none, -1);
+        root.page = page;
+    }
+
+    function ask-wheel(question: WheelQuestion, index: int) {
+        root.wheel-question = question;
+        root.asked-wheel = index;
+    }
+
+    function start-save-wheel() {
+        if root.can-save-wheels && root.is-valid-name(root.wheel-name) {
+            root.focus-main();
+            root.ask-wheel(WheelQuestion.none, -1);
+            root.save-wheel(root.wheel-name);
+        }
+    }
+
+    function start-load-wheel(index: int) {
+        // Saves a text being typed, which may change the wheel.
+        root.focus-main();
+        if root.wheel-is-saved {
+            root.finish-load-wheel(index);
+        } else {
+            root.ask-wheel(WheelQuestion.load, index);
+        }
+    }
+
+    function finish-load-wheel(index: int) {
+        root.focus-main();
+        root.ask-wheel(WheelQuestion.none, -1);
+        root.load-wheel(index);
+    }
+
+    function finish-delete-wheel(index: int) {
+        root.focus-main();
+        root.ask-wheel(WheelQuestion.none, -1);
+        root.delete-wheel(index);
     }
 
     // Focus first: the button used may disappear.
@@ -952,6 +1129,12 @@ export component AppWindow inherits Window {
         visible: !root.full-screen;
         Menu {
             title: "File";
+            MenuItem {
+                title: "Saved wheels";
+                activated => {
+                    root.show-wheels();
+                }
+            }
             MenuItem {
                 title: "Quit";
                 activated => {
@@ -1040,8 +1223,13 @@ export component AppWindow inherits Window {
                 root.focus-main();
                 return accept;
             }
+            if event.text == Key.Escape && root.wheel-question != WheelQuestion.none && !root.full-screen {
+                root.focus-main();
+                root.ask-wheel(WheelQuestion.none, -1);
+                return accept;
+            }
             if event.text == Key.Escape && root.celebrating {
-                if !root.name-focused {
+                if !root.name-focused && !root.wheel-name-focused {
                     root.focus-main();
                 }
                 root.dismiss();
@@ -1447,10 +1635,80 @@ export component AppWindow inherits Window {
                                 }
                             }
                         }
+
+                        VerticalLayout {
+                            visible: root.page == PanelPage.wheels;
+                            spacing: 12px;
+                            Text {
+                                text: "Saved wheels (" + root.saved-wheels.length + ")";
+                                color: Palette.foreground;
+                                font-size: 16px;
+                                font-weight: 600;
+                            }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                wheel-name-edit := LineEdit {
+                                    placeholder-text: "Name for this wheel";
+                                    enabled: root.can-save-wheels;
+                                    text <=> root.wheel-name;
+                                    accepted => {
+                                        root.start-save-wheel();
+                                    }
+                                }
+                                Button {
+                                    text: root.is-wheel-name-taken(root.wheel-name, root.saved-wheels.length) ? "Replace" : "Save";
+                                    accessible-label: self.text == "Save" ? "Save wheel" : "Replace saved wheel";
+                                    enabled: root.can-save-wheels && root.is-valid-name(root.wheel-name);
+                                    clicked => {
+                                        root.start-save-wheel();
+                                    }
+                                }
+                            }
+                            wheels-page := Page {
+                                vertical-stretch: 1;
+                                if root.saved-wheels.length == 0: Text {
+                                    text: "Save the wheel you have now to use it again later. Items removed after a win are saved too.";
+                                    color: Palette.foreground;
+                                    font-size: 13px;
+                                    wrap: word-wrap;
+                                }
+                                for saved[index] in root.saved-wheels: SavedWheelRow {
+                                    wheel: saved;
+                                    can-load: root.can-edit;
+                                    can-delete: root.can-save-wheels;
+                                    question: root.asked-wheel == index ? root.wheel-question : WheelQuestion.none;
+                                    changed has-focus => {
+                                        wheels-page.note(self.has-focus, self.absolute-position.y, self.height);
+                                    }
+                                    changed height => {
+                                        if self.question != WheelQuestion.none {
+                                            wheels-page.reveal(self.absolute-position.y, self.height);
+                                        }
+                                    }
+                                    load => {
+                                        root.start-load-wheel(index);
+                                    }
+                                    delete => {
+                                        root.focus-main();
+                                        root.ask-wheel(WheelQuestion.delete, index);
+                                    }
+                                    confirm => {
+                                        if root.wheel-question == WheelQuestion.load {
+                                            root.finish-load-wheel(index);
+                                        } else {
+                                            root.finish-delete-wheel(index);
+                                        }
+                                    }
+                                    cancel => {
+                                        root.focus-main();
+                                        root.ask-wheel(WheelQuestion.none, -1);
+                                    }
+                                }
+                            }
+                        }
                     }
                     HorizontalLayout {
                         spacing: 8px;
-                        alignment: start;
                         undo-button := IconButton {
                             icon: @image-url("icons/undo.svg");
                             enabled: root.can-undo;
@@ -1476,6 +1734,14 @@ export component AppWindow inherits Window {
                                 root.reset();
                             }
                         }
+                        Button {
+                            horizontal-stretch: 1;
+                            text: "Wheels";
+                            enabled: root.page != PanelPage.wheels;
+                            clicked => {
+                                root.show-wheels();
+                            }
+                        }
                     }
                     HorizontalLayout {
                         spacing: 8px;
@@ -1483,8 +1749,7 @@ export component AppWindow inherits Window {
                             horizontal-stretch: 1;
                             text: root.page == PanelPage.items ? "Settings" : "Items";
                             clicked => {
-                                root.focus-main();
-                                root.page = root.page == PanelPage.items ? PanelPage.settings : PanelPage.items;
+                                root.show-page(root.page == PanelPage.items ? PanelPage.settings : PanelPage.items);
                             }
                         }
                         Button {
