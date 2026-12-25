@@ -39,12 +39,15 @@ pub struct Loaded {
 }
 
 impl SpinWheel {
-    /// The items, settings and removals as JSON. A pending removal counts as
+    /// The items, settings, removals and the name of the saved wheel as JSON. A pending removal counts as
     /// done, an open question as "keep". Changed names, redo, the result and the
     /// rotation are left out of the history. Equal text means that there is nothing new to save.
     pub fn to_json(&self) -> String {
         let mut saved = self.to_value();
         saved["version"] = VERSION.into();
+        if let Some(name) = self.saved_as() {
+            saved["saved_as"] = name.into();
+        }
         format!("{saved:#}\n")
     }
 
@@ -89,7 +92,10 @@ impl SpinWheel {
     /// Reads the text of [`to_json`](Self::to_json). Invalid parts do not
     /// affect the others.
     pub fn from_json(text: &str) -> Result<Loaded, LoadError> {
-        Self::from_value(&parse(text, VERSION)?)
+        let saved = parse(text, VERSION)?;
+        let mut loaded = Self::from_value(&saved)?;
+        loaded.wheel.saved_as = saved["saved_as"].as_str().and_then(clean_name);
+        Ok(loaded)
     }
 
     /// Reads the outcome of [`to_value`](Self::to_value).

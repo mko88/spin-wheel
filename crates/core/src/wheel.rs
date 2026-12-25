@@ -159,6 +159,8 @@ pub struct SpinWheel {
     celebration: Option<Celebration>,
     /// Shown in place of the celebration while it runs.
     preview: Option<Celebration>,
+    /// Name of the saved wheel that this one is a copy of.
+    saved_as: Option<String>,
 }
 
 impl Default for SpinWheel {
@@ -183,6 +185,7 @@ impl SpinWheel {
             spin_look: SpinLook::default(),
             celebration: None,
             preview: None,
+            saved_as: None,
         };
         wheel.settle(None);
         wheel
@@ -534,7 +537,13 @@ impl SpinWheel {
     }
 
     pub fn can_reset(&self) -> bool {
-        self.can_edit() && (self.removing().is_some() || self.removals().any(|r| r.after_win))
+        self.can_edit() && self.won_count() > 0
+    }
+
+    /// Number of items that [`reset`](Self::reset) keeps or puts back.
+    pub fn won_count(&self) -> usize {
+        let pending = usize::from(self.removing().is_some());
+        pending + self.removals().filter(|r| r.after_win).count()
     }
 
     /// Puts back every item removed after a win and cancels a pending removal.

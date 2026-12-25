@@ -52,6 +52,8 @@ The UI must be replaceable without rewriting logic.
 - `SavedWheels` is the list of named wheels for reuse. An entry has the items and
   settings as before the first win, no history. `SpinWheel::load` gives its items
   new ids. The list has its own file, saved at once, not by the timers.
+- `SpinWheel::saved_as` is the name of the saved wheel it is a copy of. It is in
+  the wheel's own file, not in the list.
 - `to_json` and `from_json` turn the saved state into text and back; the text has
   a format version. Core never touches files. `crates/gui/src/store.rs` owns the
   files, writes each on its own thread and never overwrites one it could not read, or
@@ -68,6 +70,13 @@ The UI must be replaceable without rewriting logic.
   slices move. No text is elided.
 - `crates/gui` maps input to core calls and core state to drawing. Path
   building and fonts live there; slice angles come from core.
+- The menu takes its shortcuts before any widget. Keys that mean something in a
+  text box (Ctrl+Z, Ctrl+Y, Space) stay in the window's `FocusScope`; the menu
+  only names them after a tab.
+- Choosing a checked menu entry unchecks it before its handler runs. The check is
+  set again after `MENU_DELAY`, when the native menu has seen the change.
+- In a `PopupWindow`, no button that calls `close` may be in an `if` or `for`:
+  what follows `close` would not run.
 - `ui/spin-button.slint` draws the button in the middle. Its press is UI only and
   never delays the spin. Only the arrows turn; light and shadow stay.
 - Native dialogs live in `crates/gui/src/dialogs.rs`, on their own thread with
@@ -133,7 +142,7 @@ falls back to running git itself). Never hand-write a version string.
 - File writes the app performs are atomic: temp file in the same directory,
   then rename.
 - Standard Slint widgets for everything except the wheel with its button, big
-  result and effects.
+  result, effects, and the borderless controls in the lists (`FlatArea`).
 - Latest stable Rust, crates and base images — check crates.io / Docker Hub,
   not memory.
 

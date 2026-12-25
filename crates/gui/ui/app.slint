@@ -1,4 +1,4 @@
-import { Slider, AboutSlint, Button, CheckBox, ComboBox, HorizontalBox, LineEdit, ListView, VerticalBox, Palette, ScrollView, TextEdit } from "std-widgets.slint";
+import { Slider, AboutSlint, Button, CheckBox, ComboBox, HorizontalBox, LineEdit, ListView, VerticalBox, Palette, ScrollView, TabWidget, TextEdit } from "std-widgets.slint";
 import { ItemView, SliceView, Wheel, FittedText } from "wheel.slint";
 import { BigResult, EffectLight, EffectOverlay } from "celebration.slint";
 
@@ -12,22 +12,27 @@ export enum ResultKind {
     removed,
 }
 
-enum PanelPage {
-    items,
-    settings,
-    wheels,
-}
-
-// Asked in the row of a saved wheel.
-enum WheelQuestion {
+// What waits until the current wheel is saved or given up.
+enum WheelAction {
     none,
     load,
-    delete,
+    start-new,
+}
+
+// An entry of a menu where one is chosen.
+export struct MenuChoice {
+    text: string,
+    checked: bool,
 }
 
 struct SavedWheelView {
     name: string,
     details: string,
+    // For the menu.
+    title: string,
+    checked: bool,
+    // Loading it would change nothing.
+    on-wheel: bool,
 }
 
 struct SwatchView {
@@ -123,6 +128,153 @@ component LicencesDialog inherits PopupWindow {
     }
 }
 
+component Dialog inherits PopupWindow {
+    in property <string> heading;
+    width: 420px;
+    close-policy: close-on-click-outside;
+    Rectangle {
+        background: Palette.background;
+        border-radius: 8px;
+        border-width: 1px;
+        border-color: Palette.border;
+        drop-shadow-blur: 12px;
+        drop-shadow-color: #00000040;
+        VerticalBox {
+            Text {
+                text: root.heading;
+                font-size: 16px;
+                font-weight: 600;
+                color: Palette.foreground;
+                wrap: word-wrap;
+            }
+            @children
+        }
+    }
+}
+
+// Asks for a name.
+component SaveAsDialog inherits Dialog {
+    in property <string> name;
+    pure callback is-valid(string) -> bool;
+    pure callback is-taken(string) -> bool;
+    callback save(string);
+    heading: "Save wheel as";
+    forward-focus: edit;
+
+    function accept-name() {
+        if root.is-valid(edit.text) {
+            root.close();
+            root.save(edit.text);
+        }
+    }
+
+    edit := LineEdit {
+        text: root.name;
+        placeholder-text: "Name for this wheel";
+        accessible-label: "Name";
+        init => {
+            self.focus();
+            self.select-all();
+        }
+        accepted => {
+            root.accept-name();
+        }
+    }
+    Text {
+        text: root.is-taken(edit.text) ? "There is a saved wheel with this name. It will be replaced." : "Items removed after a win are saved too.";
+        color: Palette.foreground;
+        font-size: 13px;
+        wrap: word-wrap;
+    }
+    HorizontalBox {
+        padding: 0px;
+        alignment: end;
+        Button {
+            text: root.is-taken(edit.text) ? "Replace" : "Save";
+            primary: true;
+            enabled: root.is-valid(edit.text);
+            clicked => {
+                root.accept-name();
+            }
+        }
+        Button {
+            text: "Cancel";
+            clicked => {
+                root.close();
+            }
+        }
+    }
+}
+
+// Before the current wheel goes.
+component UnsavedDialog inherits Dialog {
+    in property <string> name;
+    in property <bool> can-save;
+    callback save();
+    callback discard();
+    heading: root.name == "" ? "Save this wheel first?" : "Save the changes to " + root.name + " first?";
+    Text {
+        text: root.name == "" ? "Otherwise it is lost. Undo does not bring it back." : "Otherwise they are lost. Undo does not bring them back.";
+        color: Palette.foreground;
+        wrap: word-wrap;
+    }
+    HorizontalBox {
+        padding: 0px;
+        alignment: end;
+        // Not in an `if`: that would be gone after `close`.
+        Button {
+            text: "Save";
+            primary: true;
+            enabled: root.can-save;
+            clicked => {
+                root.close();
+                root.save();
+            }
+        }
+        Button {
+            text: "Don't save";
+            clicked => {
+                root.close();
+                root.discard();
+            }
+        }
+        Button {
+            text: "Cancel";
+            clicked => {
+                root.close();
+            }
+        }
+    }
+}
+
+component DeleteDialog inherits Dialog {
+    in property <string> name;
+    callback delete();
+    heading: "Delete " + root.name + "?";
+    Text {
+        text: "The saved wheel is gone for good. The wheel you have now stays.";
+        color: Palette.foreground;
+        wrap: word-wrap;
+    }
+    HorizontalBox {
+        padding: 0px;
+        alignment: end;
+        Button {
+            text: "Delete";
+            clicked => {
+                root.close();
+                root.delete();
+            }
+        }
+        Button {
+            text: "Cancel";
+            clicked => {
+                root.close();
+            }
+        }
+    }
+}
+
 component ShortcutRow {
     in property <string> keys;
     in property <string> text;
@@ -166,6 +318,9 @@ component ShortcutsDialog inherits PopupWindow {
                 { keys: "K, R", text: "Keep or remove the winner, when asked" },
                 { keys: "Esc", text: "Close the winner; otherwise leave fullscreen" },
                 { keys: "F11", text: "Enter or leave fullscreen" },
+                { keys: "Ctrl+N", text: "Start a new wheel" },
+                { keys: "Ctrl+S, Ctrl+Shift+S", text: "Save the wheel, save it under another name" },
+                { keys: "Ctrl+1, 2, 3", text: "Show the items, wheels or settings" },
                 { keys: "Ctrl+Z", text: "Undo" },
                 { keys: "Ctrl+Y, Ctrl+Shift+Z", text: "Redo" },
                 { keys: "Z, Y", text: "Undo, redo in fullscreen" },
@@ -253,6 +408,80 @@ component IconButton inherits Button {
     }
 }
 
+// Works like a button, but only shows a border while it has the focus.
+component FlatArea {
+    in property <bool> enabled: true;
+    in property <string> label;
+    out property <bool> has-focus: focus.has-focus;
+    out property <bool> has-hover: touch.has-hover;
+    callback clicked();
+
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-enabled: root.enabled;
+    accessible-action-default => {
+        root.activate();
+    }
+
+    function activate() {
+        if root.enabled {
+            root.clicked();
+        }
+    }
+
+    Rectangle {
+        border-radius: 4px;
+        background: root.enabled && touch.has-hover ? Palette.foreground.with-alpha(touch.pressed ? 0.14 : 0.08) : transparent;
+        border-width: focus.has-focus ? 2px : 0px;
+        border-color: Palette.foreground;
+    }
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => {
+            root.activate();
+        }
+    }
+    focus := FocusScope {
+        x: 0;
+        width: 0;
+        enabled: root.enabled;
+        focus-on-click: false;
+        key-pressed(event) => {
+            if event.text == Key.Space || event.text == Key.Return {
+                root.activate();
+                return accept;
+            }
+            return reject;
+        }
+    }
+    @children
+}
+
+component FlatButton inherits FlatArea {
+    in property <string> text;
+    min-width: max(32px, caption.min-width);
+    min-height: 32px;
+    label: root.text;
+    caption := HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 8px;
+        Text {
+            text: root.text;
+            color: Palette.foreground;
+            opacity: root.enabled ? 1 : 0.4;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+}
+
+component GroupTitle inherits Text {
+    color: Palette.foreground;
+    font-size: 14px;
+    font-weight: 600;
+}
+
 component SettingRow {
     in property <string> label;
     in property <[string]> model;
@@ -283,6 +512,7 @@ component SettingRow {
 // Whole numbers only.
 component SliderRow {
     in property <string> label;
+    in property <length> label-width: 92px;
     in property <int> minimum;
     in property <bool> enabled: true;
     in property <int> maximum;
@@ -298,7 +528,7 @@ component SliderRow {
     HorizontalLayout {
         spacing: 8px;
         Text {
-            width: 92px;
+            width: root.label-width;
             text: root.label;
             color: Palette.foreground;
             font-size: 14px;
@@ -418,6 +648,25 @@ component Swatch {
 }
 
 // Everything that can be changed about one item.
+component PanelRow {
+    in property <string> label;
+    HorizontalLayout {
+        spacing: 8px;
+        VerticalLayout {
+            alignment: start;
+            Text {
+                width: 64px;
+                height: 32px;
+                text: root.label;
+                color: Palette.foreground;
+                font-size: 14px;
+                vertical-alignment: center;
+            }
+        }
+        @children
+    }
+}
+
 component ItemPanel {
     in property <ItemView> item;
     in property <bool> enabled;
@@ -472,83 +721,95 @@ component ItemPanel {
 
     VerticalLayout {
         spacing: 8px;
-        padding-bottom: 12px;
-        text := LineEdit {
-            enabled: root.enabled;
-            text <=> root.edit-text;
-            accessible-label: "Text of " + root.item.name;
-            changed has-focus => {
-                if self.has-focus {
-                    root.reveal(self.absolute-position.y, self.height);
-                }
-            }
-            accepted => {
-                root.save-text();
-            }
-        }
-        for row in 2: line := HorizontalLayout {
-            spacing: 8px;
-            for column in 6: Swatch {
-                private property <int> index: row * 6 + column;
-                swatch: root.swatches[self.index];
-                selected: self.swatch.fill == root.item.fill;
+        padding-left: 12px;
+        padding-right: 12px;
+        padding-top: 4px;
+        padding-bottom: 4px;
+        PanelRow {
+            label: "Text";
+            text := LineEdit {
                 enabled: root.enabled;
+                text <=> root.edit-text;
+                accessible-label: "Text of " + root.item.name;
                 changed has-focus => {
                     if self.has-focus {
-                        root.focused-swatch = self.index;
                         root.reveal(self.absolute-position.y, self.height);
-                    } else if root.focused-swatch == self.index {
-                        root.focused-swatch = -1;
                     }
                 }
-                clicked => {
-                    root.swatch-clicked(self.index);
+                accepted => {
+                    root.save-text();
                 }
             }
         }
-        HorizontalLayout {
-            spacing: 8px;
-            more-colors := Button {
-                horizontal-stretch: 1;
-                text: "More colours…";
-                enabled: root.enabled;
-                changed has-focus => {
-                    if self.has-focus {
-                        root.reveal(self.absolute-position.y, self.height);
+        PanelRow {
+            label: "Colour";
+            VerticalLayout {
+                spacing: 6px;
+                for row in 2: HorizontalLayout {
+                    spacing: 6px;
+                    for column in 6: Swatch {
+                        private property <int> index: row * 6 + column;
+                        swatch: root.swatches[self.index];
+                        selected: self.swatch.fill == root.item.fill;
+                        enabled: root.enabled;
+                        changed has-focus => {
+                            if self.has-focus {
+                                root.focused-swatch = self.index;
+                                root.reveal(self.absolute-position.y, self.height);
+                            } else if root.focused-swatch == self.index {
+                                root.focused-swatch = -1;
+                            }
+                        }
+                        clicked => {
+                            root.swatch-clicked(self.index);
+                        }
                     }
                 }
-                clicked => {
-                    root.choose-color();
-                }
-            }
-            defaults := Button {
-                horizontal-stretch: 1;
-                text: "Use defaults";
-                enabled: root.enabled && root.styled;
-                changed has-focus => {
-                    if self.has-focus {
-                        root.reveal(self.absolute-position.y, self.height);
+                more-colors := Button {
+                    text: "More colours…";
+                    enabled: root.enabled;
+                    changed has-focus => {
+                        if self.has-focus {
+                            root.reveal(self.absolute-position.y, self.height);
+                        }
                     }
-                }
-                clicked => {
-                    root.clear-style();
+                    clicked => {
+                        root.choose-color();
+                    }
                 }
             }
         }
-        font := Button {
-            text: "Font: " + root.font;
-            enabled: root.enabled;
-            changed has-focus => {
-                if self.has-focus {
-                    root.reveal(self.absolute-position.y, self.height);
-                }
+        PanelRow {
+            label: "Font";
+            Text {
+                horizontal-stretch: 1;
+                min-width: 0px;
+                text: root.font;
+                color: Palette.foreground;
+                font-size: 14px;
+                wrap: word-wrap;
+                vertical-alignment: center;
             }
-            clicked => {
-                root.choose-font();
+            VerticalLayout {
+                alignment: start;
+                font := Button {
+                    text: "Change…";
+                    accessible-label: "Font: " + root.font;
+                    enabled: root.enabled;
+                    changed has-focus => {
+                        if self.has-focus {
+                            root.reveal(self.absolute-position.y, self.height);
+                        }
+                    }
+                    clicked => {
+                        root.choose-font();
+                    }
+                }
             }
         }
         size := SliderRow {
             label: "Text size";
+            label-width: 64px;
             minimum: root.least-text-size;
             maximum: root.most-text-size;
             step: root.text-size-step;
@@ -564,6 +825,23 @@ component ItemPanel {
                 root.text-size-changed(root.text-size);
             }
         }
+        // Keeps its room, so that nothing moves during a slider drag.
+        HorizontalLayout {
+            alignment: end;
+            defaults := FlatButton {
+                text: "Use defaults";
+                visible: root.styled;
+                enabled: root.enabled && root.styled;
+                changed has-focus => {
+                    if self.has-focus {
+                        root.reveal(self.absolute-position.y, self.height);
+                    }
+                }
+                clicked => {
+                    root.clear-style();
+                }
+            }
+        }
     }
 }
 
@@ -572,7 +850,7 @@ component ItemRow {
     in property <bool> enabled;
     in property <bool> open;
     // Of any control in the row.
-    out property <bool> has-focus: chevron.has-focus || remove-button.has-focus || root.panel-focused;
+    out property <bool> has-focus: head.has-focus || remove-button.has-focus || root.panel-focused;
     in property <bool> panel-focused;
     callback toggle();
     callback remove();
@@ -581,65 +859,77 @@ component ItemRow {
 
     content := VerticalLayout {
         padding-right: 16px;
-        HorizontalLayout {
-            spacing: 8px;
-            padding-top: 4px;
-            padding-bottom: 4px;
+        padding-bottom: 2px;
+        Rectangle {
+            border-radius: 6px;
+            border-width: root.open ? 1px : 0px;
+            border-color: Palette.border;
+            background: root.open ? Palette.background : transparent;
             VerticalLayout {
-                alignment: start;
-                chevron := Button {
-                    width: 36px;
-                    text: root.open ? "▾" : "▸";
-                    accessible-label: (root.open ? "Close " : "Customize ") + root.item.name;
-                    clicked => {
-                        root.toggle();
+                HorizontalLayout {
+                    padding: 2px;
+                    spacing: 2px;
+                    head := FlatArea {
+                        horizontal-stretch: 1;
+                        label: (root.open ? "Close " : "Customize ") + root.item.name;
+                        accessible-expandable: true;
+                        accessible-expanded: root.open;
+                        clicked => {
+                            root.toggle();
+                        }
+                        HorizontalLayout {
+                            padding-left: 6px;
+                            padding-right: 6px;
+                            spacing: 8px;
+                            Text {
+                                width: 12px;
+                                height: 36px;
+                                text: root.open ? "▾" : "▸";
+                                color: Palette.foreground;
+                                opacity: 0.7;
+                                vertical-alignment: center;
+                            }
+                            VerticalLayout {
+                                alignment: start;
+                                padding-top: 10px;
+                                Rectangle {
+                                    width: 16px;
+                                    height: 16px;
+                                    border-radius: 4px;
+                                    background: root.item.fill;
+                                }
+                            }
+                            Text {
+                                horizontal-stretch: 1;
+                                min-width: 0px;
+                                min-height: max(36px, self.preferred-height);
+                                text: root.item.name;
+                                color: Palette.foreground;
+                                font-size: 14px;
+                                font-family: root.item.family;
+                                font-weight: root.item.weight > 0 ? root.item.weight : 400;
+                                font-italic: root.item.italic;
+                                vertical-alignment: center;
+                                wrap: word-wrap;
+                            }
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: start;
+                        remove-button := FlatButton {
+                            height: 36px;
+                            text: "×";
+                            label: "Remove " + root.item.name;
+                            enabled: root.enabled;
+                            clicked => {
+                                root.remove();
+                            }
+                        }
                     }
                 }
-            }
-            VerticalLayout {
-                alignment: start;
-                padding-top: 8px;
-                Rectangle {
-                    width: 16px;
-                    height: 16px;
-                    border-radius: 4px;
-                    background: root.item.fill;
-                }
-            }
-            TouchArea {
-                horizontal-stretch: 1;
-                mouse-cursor: pointer;
-                clicked => {
-                    root.toggle();
-                }
-                VerticalLayout {
-                    Text {
-                        min-width: 0px;
-                        min-height: 32px;
-                        text: root.item.name;
-                        color: Palette.foreground;
-                        font-size: 14px;
-                        font-family: root.item.family;
-                        font-weight: root.item.weight > 0 ? root.item.weight : 400;
-                        font-italic: root.item.italic;
-                        vertical-alignment: center;
-                        wrap: word-wrap;
-                    }
-                }
-            }
-            VerticalLayout {
-                alignment: start;
-                remove-button := Button {
-                    text: "×";
-                    enabled: root.enabled;
-                    accessible-label: "Remove " + root.item.name;
-                    clicked => {
-                        root.remove();
-                    }
-                }
+                @children
             }
         }
-        @children
     }
 }
 
@@ -647,100 +937,62 @@ component SavedWheelRow {
     in property <SavedWheelView> wheel;
     in property <bool> can-load;
     in property <bool> can-delete;
-    in property <WheelQuestion> question;
     // Of any control in the row.
-    out property <bool> has-focus: load-button.has-focus || delete-button.has-focus || root.answer-focused;
-    private property <bool> answer-focused;
+    out property <bool> has-focus: load-button.has-focus || delete-button.has-focus;
     callback load();
     callback delete();
-    callback confirm();
-    callback cancel();
 
     height: content.preferred-height;
 
-    changed question => {
-        if root.question == WheelQuestion.none {
-            root.answer-focused = false;
-        }
-    }
-
-    content := VerticalLayout {
-        spacing: 8px;
-        HorizontalLayout {
-            spacing: 8px;
-            VerticalLayout {
-                horizontal-stretch: 1;
-                alignment: center;
-                Text {
-                    min-width: 0px;
-                    text: root.wheel.name;
-                    color: Palette.foreground;
-                    font-size: 14px;
-                    wrap: word-wrap;
-                }
-                Text {
-                    min-width: 0px;
-                    text: root.wheel.details;
-                    color: Palette.foreground;
-                    opacity: 0.7;
-                    font-size: 12px;
-                    wrap: word-wrap;
-                }
-            }
-            VerticalLayout {
-                alignment: start;
-                load-button := Button {
-                    text: "Load";
-                    enabled: root.can-load;
-                    accessible-label: "Load " + root.wheel.name;
-                    clicked => {
-                        root.load();
-                    }
-                }
-            }
-            VerticalLayout {
-                alignment: start;
-                delete-button := Button {
-                    text: "×";
-                    enabled: root.can-delete;
-                    accessible-label: "Delete " + root.wheel.name;
-                    clicked => {
-                        root.delete();
-                    }
-                }
-            }
-        }
-        if root.question != WheelQuestion.none: VerticalLayout {
-            spacing: 8px;
+    content := HorizontalLayout {
+        spacing: 4px;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
             Text {
                 min-width: 0px;
-                text: root.question == WheelQuestion.load ? "The wheel you have now is not saved. Replace it?" : "Delete this saved wheel for good?";
+                text: root.wheel.name;
                 color: Palette.foreground;
-                font-size: 13px;
+                font-size: 14px;
                 wrap: word-wrap;
             }
-            HorizontalLayout {
-                spacing: 8px;
-                yes := Button {
-                    horizontal-stretch: 1;
-                    text: root.question == WheelQuestion.load ? "Replace it" : "Delete it";
-                    enabled: root.question == WheelQuestion.load ? root.can-load : root.can-delete;
-                    changed has-focus => {
-                        root.answer-focused = self.has-focus || no.has-focus;
-                    }
-                    clicked => {
-                        root.confirm();
-                    }
+            Text {
+                min-width: 0px;
+                text: root.wheel.details;
+                color: Palette.foreground;
+                opacity: 0.7;
+                font-size: 12px;
+                wrap: word-wrap;
+            }
+        }
+        if root.wheel.on-wheel: Text {
+            text: "On the wheel";
+            color: Palette.foreground;
+            opacity: 0.7;
+            font-size: 13px;
+            vertical-alignment: center;
+        }
+        VerticalLayout {
+            alignment: start;
+            load-button := Button {
+                text: "Load";
+                visible: !root.wheel.on-wheel;
+                width: root.wheel.on-wheel ? 0px : self.preferred-width;
+                enabled: root.can-load && !root.wheel.on-wheel;
+                accessible-label: "Load " + root.wheel.name;
+                clicked => {
+                    root.load();
                 }
-                no := Button {
-                    horizontal-stretch: 1;
-                    text: "Cancel";
-                    changed has-focus => {
-                        root.answer-focused = self.has-focus || yes.has-focus;
-                    }
-                    clicked => {
-                        root.cancel();
-                    }
+            }
+        }
+        VerticalLayout {
+            alignment: start;
+            delete-button := FlatButton {
+                text: "×";
+                label: "Delete " + root.wheel.name;
+                enabled: root.can-delete;
+                clicked => {
+                    root.delete();
                 }
             }
         }
@@ -763,6 +1015,9 @@ export component AppWindow inherits Window {
     in property <string> undo-label;
     in property <bool> can-redo;
     in property <string> redo-label;
+    // For the menu.
+    in property <string> undo-title;
+    in property <string> redo-title;
     in property <[string]> after-win-labels;
     in-out property <int> after-win;
     in property <[string]> effect-labels;
@@ -820,9 +1075,16 @@ export component AppWindow inherits Window {
     in property <[SavedWheelView]> saved-wheels;
     // False when their file cannot be used.
     in property <bool> can-save-wheels;
-    // Loading another wheel loses nothing.
+    // The saved wheel that the current one is a copy of, empty for none.
+    in property <string> wheel-name;
+    // It has all changes.
     in property <bool> wheel-is-saved;
-    in-out property <string> wheel-name;
+    // Nothing is lost when the current wheel goes.
+    in property <bool> can-discard;
+    // Number of items removed after a win.
+    in property <int> won-count;
+    in property <[MenuChoice]> after-win-menu;
+    in property <[MenuChoice]> effect-menu;
 
     pure callback frame-angle(duration) -> float;
     pure callback frame-slice(int, duration) -> SliceView;
@@ -866,11 +1128,16 @@ export component AppWindow inherits Window {
     callback undo();
     callback redo();
     callback reset();
-    // The number of saved wheels only makes bindings follow it.
-    pure callback is-wheel-name-taken(string, int) -> bool;
+    pure callback is-wheel-name-taken(string) -> bool;
     callback save-wheel(string);
-    callback load-wheel(int);
-    callback delete-wheel(int);
+    callback load-wheel(string);
+    callback delete-wheel(string);
+    callback new-wheel();
+    // Calls `start-load` once the menu shows its checks again.
+    callback open-from-menu(string);
+    // Places in the lists of the settings.
+    callback choose-after-win(int);
+    callback choose-effect(int);
 
     // Place of the focused row in the list.
     private property <length> focused-top;
@@ -886,12 +1153,16 @@ export component AppWindow inherits Window {
     // the places of its rows after each layout.
     private property <int> opening;
     private property <bool> asking: root.big-result && !root.big-preview && root.result == ResultKind.asking;
-    private property <bool> typing: root.name-focused || root.edit-focused || root.wheel-name-focused;
-    private property <PanelPage> page: PanelPage.items;
-    private property <WheelQuestion> wheel-question;
-    // The saved wheel it is about.
-    private property <int> asked-wheel: -1;
-    out property <bool> wheel-name-focused: wheel-name-edit.has-focus;
+    private property <bool> typing: root.name-focused || root.edit-focused;
+    // Items, wheels, settings.
+    in-out property <int> page <=> tabs.current-index;
+    // For the menu.
+    private property <bool> items-checked: true;
+    private property <bool> wheels-checked;
+    private property <bool> settings-checked;
+    private property <WheelAction> pending;
+    private property <string> pending-wheel;
+    private property <string> asked-wheel;
     // -1 for none.
     in-out property <int> focused-row: -1;
     out property <bool> name-focused: name-edit.has-focus;
@@ -903,7 +1174,7 @@ export component AppWindow inherits Window {
     out property <bool> setting-focused: settings-page.focused > 0;
     out property <length> setting-top: settings-page.top;
     out property <length> setting-bottom: settings-page.bottom;
-    out property <length> undo-top: undo-button.absolute-position.y;
+    out property <length> page-bottom: tabs.absolute-position.y + tabs.height;
     out property <length> list-top: list.absolute-position.y;
     out property <length> list-bottom: list.absolute-position.y + list.visible-height;
     // Left to scroll.
@@ -1043,53 +1314,103 @@ export component AppWindow inherits Window {
         }
     }
 
-    public function show-settings() {
-        root.show-page(PanelPage.settings);
+    // Focus first: that of a hidden page would stay.
+    changed page => {
+        root.focus-main();
+        root.show-page-checks();
+    }
+
+    function show-page-checks() {
+        root.items-checked = root.page == 0;
+        root.wheels-checked = root.page == 1;
+        root.settings-checked = root.page == 2;
+    }
+
+    // Choosing an entry again unchecks it. The native menu takes over a change
+    // only after the event.
+    check-page := Timer {
+        interval: 50ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            root.show-page-checks();
+        }
+    }
+
+    public function show-items() {
+        root.focus-main();
+        root.page = 0;
     }
 
     public function show-wheels() {
-        root.show-page(PanelPage.wheels);
-    }
-
-    function show-page(page: PanelPage) {
         root.focus-main();
-        root.ask-wheel(WheelQuestion.none, -1);
-        root.page = page;
+        root.page = 1;
     }
 
-    function ask-wheel(question: WheelQuestion, index: int) {
-        root.wheel-question = question;
-        root.asked-wheel = index;
+    public function show-settings() {
+        root.focus-main();
+        root.page = 2;
     }
 
-    function start-save-wheel() {
-        if root.can-save-wheels && root.is-valid-name(root.wheel-name) {
-            root.focus-main();
-            root.ask-wheel(WheelQuestion.none, -1);
-            root.save-wheel(root.wheel-name);
-        }
+    // Under the name it has, or asks for one.
+    public function start-save() {
+        root.focus-main();
+        root.pending = WheelAction.none;
+        root.save-or-ask();
     }
 
-    function start-load-wheel(index: int) {
+    public function start-save-as() {
+        root.focus-main();
+        root.pending = WheelAction.none;
+        save-as.show();
+    }
+
+    public function start-load(name: string) {
         // Saves a text being typed, which may change the wheel.
         root.focus-main();
-        if root.wheel-is-saved {
-            root.finish-load-wheel(index);
+        root.pending = WheelAction.load;
+        root.pending-wheel = name;
+        root.go-on-or-ask();
+    }
+
+    public function start-new() {
+        root.focus-main();
+        root.pending = WheelAction.start-new;
+        root.go-on-or-ask();
+    }
+
+    public function start-delete(name: string) {
+        root.focus-main();
+        root.asked-wheel = name;
+        delete-dialog.show();
+    }
+
+    function save-or-ask() {
+        if root.wheel-name == "" {
+            save-as.show();
         } else {
-            root.ask-wheel(WheelQuestion.load, index);
+            root.save-wheel(root.wheel-name);
+            root.go-on();
         }
     }
 
-    function finish-load-wheel(index: int) {
-        root.focus-main();
-        root.ask-wheel(WheelQuestion.none, -1);
-        root.load-wheel(index);
+    function go-on-or-ask() {
+        if root.can-discard {
+            root.go-on();
+        } else {
+            unsaved.show();
+        }
     }
 
-    function finish-delete-wheel(index: int) {
-        root.focus-main();
-        root.ask-wheel(WheelQuestion.none, -1);
-        root.delete-wheel(index);
+    function go-on() {
+        if root.pending == WheelAction.load {
+            root.pending = WheelAction.none;
+            root.load-wheel(root.pending-wheel);
+        } else if root.pending == WheelAction.start-new {
+            root.pending = WheelAction.none;
+            root.new-wheel();
+            root.page = 0;
+        }
     }
 
     // Focus first: the button used may disappear.
@@ -1110,6 +1431,13 @@ export component AppWindow inherits Window {
         }
     }
 
+    function start-reset() {
+        if root.can-reset {
+            root.focus-main();
+            root.reset();
+        }
+    }
+
     function start-redo() {
         if root.can-redo {
             root.focus-main();
@@ -1117,7 +1445,7 @@ export component AppWindow inherits Window {
         }
     }
 
-    title: "Spin Wheel";
+    title: root.wheel-name == "" ? "Spin Wheel" : root.wheel-name + (root.wheel-is-saved ? "" : " *") + " – Spin Wheel";
     icon: @image-url("../icon/small.svg");
     preferred-width: 960px;
     preferred-height: 680px;
@@ -1127,18 +1455,157 @@ export component AppWindow inherits Window {
 
     MenuBar {
         visible: !root.full-screen;
+        // Shortcuts here also work, and take the key, while a text box has the
+        // focus. Keys that mean something else there are only named after a tab.
         Menu {
             title: "File";
             MenuItem {
-                title: "Saved wheels";
+                title: "New wheel";
+                shortcut: @keys(Control + N);
+                enabled: root.can-edit;
                 activated => {
-                    root.show-wheels();
+                    root.start-new();
                 }
             }
+            Menu {
+                title: "Open saved wheel";
+                enabled: root.can-edit && root.saved-wheels.length > 0;
+                for saved in root.saved-wheels: MenuItem {
+                    title: saved.title;
+                    checkable: true;
+                    checked <=> saved.checked;
+                    activated => {
+                        root.open-from-menu(saved.name);
+                    }
+                }
+            }
+            MenuItem {
+                title: "Save";
+                shortcut: @keys(Control + S);
+                enabled: root.can-save-wheels;
+                activated => {
+                    root.start-save();
+                }
+            }
+            MenuItem {
+                title: "Save as…";
+                shortcut: @keys(Control + Shift + S);
+                enabled: root.can-save-wheels;
+                activated => {
+                    root.start-save-as();
+                }
+            }
+            MenuSeparator { }
             MenuItem {
                 title: "Quit";
                 activated => {
                     root.hide();
+                }
+            }
+        }
+        Menu {
+            title: "Edit";
+            MenuItem {
+                title: root.undo-title + "\u{9}Ctrl+Z";
+                enabled: root.can-undo;
+                activated => {
+                    root.start-undo();
+                }
+            }
+            MenuItem {
+                title: root.redo-title + "\u{9}Ctrl+Y";
+                enabled: root.can-redo;
+                activated => {
+                    root.start-redo();
+                }
+            }
+            MenuSeparator { }
+            MenuItem {
+                title: root.won-count == 0 ? "Bring back items won" : "Bring back items won (" + root.won-count + ")";
+                enabled: root.can-reset;
+                activated => {
+                    root.start-reset();
+                }
+            }
+        }
+        Menu {
+            title: "Wheel";
+            MenuItem {
+                title: "Spin\u{9}Space";
+                enabled: root.can-spin;
+                activated => {
+                    root.start-spin();
+                }
+            }
+            MenuItem {
+                title: "Preview the winner";
+                enabled: root.can-edit;
+                activated => {
+                    root.focus-main();
+                    root.preview();
+                }
+            }
+            MenuSeparator { }
+            Menu {
+                title: "After a win";
+                for choice[index] in root.after-win-menu: MenuItem {
+                    title: choice.text;
+                    checkable: true;
+                    checked <=> choice.checked;
+                    activated => {
+                        root.choose-after-win(index);
+                    }
+                }
+            }
+            Menu {
+                title: "Effect";
+                for choice[index] in root.effect-menu: MenuItem {
+                    title: choice.text;
+                    checkable: true;
+                    checked <=> choice.checked;
+                    activated => {
+                        root.choose-effect(index);
+                    }
+                }
+            }
+        }
+        Menu {
+            title: "View";
+            MenuItem {
+                title: "Items";
+                checkable: true;
+                checked <=> root.items-checked;
+                shortcut: @keys(Control + "1");
+                activated => {
+                    root.show-items();
+                    check-page.running = true;
+                }
+            }
+            MenuItem {
+                title: "Wheels";
+                checkable: true;
+                checked <=> root.wheels-checked;
+                shortcut: @keys(Control + "2");
+                activated => {
+                    root.show-wheels();
+                    check-page.running = true;
+                }
+            }
+            MenuItem {
+                title: "Settings";
+                checkable: true;
+                checked <=> root.settings-checked;
+                shortcut: @keys(Control + "3");
+                activated => {
+                    root.show-settings();
+                    check-page.running = true;
+                }
+            }
+            MenuSeparator { }
+            MenuItem {
+                title: "Fullscreen\u{9}F11";
+                activated => {
+                    root.toggle-full-screen();
                 }
             }
         }
@@ -1156,6 +1623,44 @@ export component AppWindow inherits Window {
                     root.show-about();
                 }
             }
+        }
+    }
+
+    save-as := SaveAsDialog {
+        x: (root.width - self.width) / 2;
+        y: 40px;
+        name: root.wheel-name;
+        is-valid(name) => {
+            root.is-valid-name(name)
+        }
+        is-taken(name) => {
+            root.is-wheel-name-taken(name)
+        }
+        save(name) => {
+            root.save-wheel(name);
+            root.go-on();
+        }
+    }
+
+    unsaved := UnsavedDialog {
+        x: (root.width - self.width) / 2;
+        y: 40px;
+        name: root.wheel-name;
+        can-save: root.can-save-wheels;
+        save => {
+            root.save-or-ask();
+        }
+        discard => {
+            root.go-on();
+        }
+    }
+
+    delete-dialog := DeleteDialog {
+        x: (root.width - self.width) / 2;
+        y: 40px;
+        name: root.asked-wheel;
+        delete => {
+            root.delete-wheel(root.asked-wheel);
         }
     }
 
@@ -1223,13 +1728,8 @@ export component AppWindow inherits Window {
                 root.focus-main();
                 return accept;
             }
-            if event.text == Key.Escape && root.wheel-question != WheelQuestion.none && !root.full-screen {
-                root.focus-main();
-                root.ask-wheel(WheelQuestion.none, -1);
-                return accept;
-            }
             if event.text == Key.Escape && root.celebrating {
-                if !root.name-focused && !root.wheel-name-focused {
+                if !root.name-focused {
                     root.focus-main();
                 }
                 root.dismiss();
@@ -1296,6 +1796,16 @@ export component AppWindow inherits Window {
                         spin => {
                             root.start-spin();
                         }
+                    }
+                }
+
+                if !root.full-screen: IconButton {
+                    x: parent.width - self.width;
+                    y: 0;
+                    icon: @image-url("icons/fullscreen.svg");
+                    tip: "Fullscreen (F11)";
+                    clicked => {
+                        root.toggle-full-screen();
                     }
                 }
 
@@ -1384,379 +1894,361 @@ export component AppWindow inherits Window {
                 VerticalLayout {
                     padding: 16px;
                     spacing: 12px;
-                    Rectangle {
-                        vertical-stretch: 1;
+                    HorizontalLayout {
+                        spacing: 8px;
                         VerticalLayout {
-                            visible: root.page == PanelPage.items;
-                            spacing: 12px;
-                            Text {
-                                text: "Items (" + root.items.length + ")";
-                                color: Palette.foreground;
-                                font-size: 16px;
-                                font-weight: 600;
-                            }
-                            HorizontalLayout {
-                                spacing: 8px;
-                                name-edit := LineEdit {
-                                    placeholder-text: "New item";
-                                    enabled: root.can-edit;
-                                    accepted => {
-                                        root.add();
-                                    }
-                                }
-                                Button {
-                                    text: "Add";
-                                    enabled: root.can-edit && root.is-valid-name(name-edit.text);
-                                    clicked => {
-                                        root.add();
-                                    }
-                                }
-                            }
-                            list := ListView {
-                                vertical-stretch: 1;
-                                // Rows scrolled out of view are destroyed.
-                                changed content-y => {
-                                    root.scroll-count += 1;
-                                }
-                                // After the rows have noted their place.
-                                private property <int> count: root.scroll-count;
-                                changed count => {
-                                    if root.focused-row >= 0 && (root.focused-bottom + self.content-y <= 0 || root.focused-top + self.content-y >= self.visible-height) {
-                                        root.focus-main();
-                                    }
-                                }
-                                for item[index] in root.items: ItemRow {
-                                    item: item;
-                                    enabled: root.can-edit;
-                                    open: root.open-row == index;
-                                    panel-focused: self.open && root.panel-focused;
-                                    changed y => {
-                                        self.note-place();
-                                    }
-                                    changed height => {
-                                        self.note-place();
-                                    }
-                                    private property <int> step: self.open ? root.opening : 0;
-                                    changed step => {
-                                        if self.step > 0 {
-                                            root.reveal(self.absolute-position.y, self.height);
-                                        }
-                                    }
-                                    function note-place() {
-                                        if root.focused-row == index {
-                                            root.focused-top = self.y;
-                                            root.focused-bottom = self.y + self.height;
-                                        }
-                                    }
-                                    changed has-focus => {
-                                        if self.has-focus {
-                                            root.focused-row = index;
-                                            self.note-place();
-                                        } else if root.focused-row == index {
-                                            root.focused-row = -1;
-                                        }
-                                    }
-                                    toggle => {
-                                        root.toggle-item(index);
-                                    }
-                                    remove => {
-                                        root.focus-main();
-                                        root.remove-item(index);
-                                    }
-                                    if root.open-row == index: ItemPanel {
-                                        item: item;
-                                        enabled: root.can-edit;
-                                        swatches: root.swatches;
-                                        font: root.open-font;
-                                        styled: root.open-styled;
-                                        least-text-size: root.least-text-size;
-                                        most-text-size: root.most-text-size;
-                                        text-size-step: root.text-size-step;
-                                        text-size <=> root.text-size;
-                                        edit-text <=> root.edit-text;
-                                        wants-text <=> root.wants-text;
-                                        focus-changed(any, text) => {
-                                            root.panel-focused = any;
-                                            root.edit-focused = text;
-                                        }
-                                        reveal(top, height) => {
-                                            root.reveal(top, height);
-                                        }
-                                        save-text => {
-                                            if root.save-text(root.edit-text) {
-                                                root.focus-main();
-                                            }
-                                        }
-                                        leave-text => {
-                                            // Not when the window lost the focus.
-                                            if root.is-active() {
-                                                root.commit-text();
-                                            }
-                                        }
-                                        swatch-clicked(index) => {
-                                            root.swatch-clicked(index);
-                                        }
-                                        choose-color => {
-                                            root.choose-color();
-                                        }
-                                        choose-font => {
-                                            root.choose-font();
-                                        }
-                                        text-size-changed(percent) => {
-                                            root.text-size-changed(percent);
-                                        }
-                                        clear-style => {
-                                            root.focus-main();
-                                            root.clear-style();
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        settings-page := Page {
-                            visible: root.page == PanelPage.settings;
-                            Text {
-                                text: "Settings";
-                                color: Palette.foreground;
-                                font-size: 16px;
-                                font-weight: 600;
-                            }
-                            SettingRow {
-                                changed focused => {
-                                    settings-page.note(self.focused, self.absolute-position.y, self.height);
-                                }
-                                label: "After a win";
-                                model: root.after-win-labels;
-                                current-index <=> root.after-win;
-                                selected => {
-                                    root.after-win-selected(root.after-win);
-                                }
-                            }
-                            SettingRow {
-                                changed focused => {
-                                    settings-page.note(self.focused, self.absolute-position.y, self.height);
-                                }
-                                label: "Winner stays";
-                                model: root.closing-labels;
-                                current-index <=> root.closing;
-                                selected => {
-                                    root.change-win-look();
-                                }
-                            }
-                            SliderRow {
-                                changed slider-focused => {
-                                    settings-page.note(self.slider-focused, self.absolute-position.y, self.height);
-                                }
-                                label: "Seconds";
-                                enabled: root.closing == 1;
-                                minimum: root.least-seconds;
-                                maximum: root.most-seconds;
-                                value <=> root.closing-seconds;
-                                selected => {
-                                    root.change-win-look();
-                                }
-                            }
-                            SettingRow {
-                                changed focused => {
-                                    settings-page.note(self.focused, self.absolute-position.y, self.height);
-                                }
-                                label: "Effect";
-                                model: root.effect-labels;
-                                current-index <=> root.win-effect;
-                                selected => {
-                                    root.change-win-look();
-                                }
-                            }
-                            amount := SliderRow {
-                                changed slider-focused => {
-                                    settings-page.note(self.slider-focused, self.absolute-position.y, self.height);
-                                }
-                                label: "Amount";
-                                minimum: root.least-amount;
-                                maximum: root.most-amount;
-                                value <=> root.win-amount;
-                                selected => {
-                                    root.change-win-look();
-                                }
-                            }
-                            Button {
-                                changed has-focus => {
-                                    settings-page.note(self.has-focus, self.absolute-position.y, self.height);
-                                }
-                                text: "Preview";
-                                enabled: root.can-edit;
-                                clicked => {
-                                    root.focus-main();
-                                    root.preview();
-                                }
-                            }
-                            Text {
-                                text: "Spin";
-                                color: Palette.foreground;
-                                font-size: 16px;
-                                font-weight: 600;
-                            }
-                            SliderRow {
-                                changed slider-focused => {
-                                    settings-page.note(self.slider-focused, self.absolute-position.y, self.height);
-                                }
-                                label: "Duration";
-                                minimum: root.least-spin-seconds;
-                                maximum: root.most-spin-seconds;
-                                unit: " s";
-                                value <=> root.spin-seconds;
-                                selected => {
-                                    root.change-spin-look();
-                                }
-                            }
-                            SliderRow {
-                                changed slider-focused => {
-                                    settings-page.note(self.slider-focused, self.absolute-position.y, self.height);
-                                }
-                                label: "Speed";
-                                minimum: root.least-spin-speed;
-                                maximum: root.most-spin-speed;
-                                value <=> root.spin-speed;
-                                selected => {
-                                    root.change-spin-look();
-                                }
-                            }
-                            SliderRow {
-                                changed slider-focused => {
-                                    settings-page.note(self.slider-focused, self.absolute-position.y, self.height);
-                                }
-                                label: "Slowdown";
-                                minimum: root.least-slowdown;
-                                maximum: root.most-slowdown;
-                                value <=> root.spin-slowdown;
-                                selected => {
-                                    root.change-spin-look();
-                                }
-                            }
-                        }
-
-                        VerticalLayout {
-                            visible: root.page == PanelPage.wheels;
-                            spacing: 12px;
-                            Text {
-                                text: "Saved wheels (" + root.saved-wheels.length + ")";
-                                color: Palette.foreground;
-                                font-size: 16px;
-                                font-weight: 600;
-                            }
-                            HorizontalLayout {
-                                spacing: 8px;
-                                wheel-name-edit := LineEdit {
-                                    placeholder-text: "Name for this wheel";
-                                    enabled: root.can-save-wheels;
-                                    text <=> root.wheel-name;
-                                    accepted => {
-                                        root.start-save-wheel();
-                                    }
-                                }
-                                Button {
-                                    text: root.is-wheel-name-taken(root.wheel-name, root.saved-wheels.length) ? "Replace" : "Save";
-                                    accessible-label: self.text == "Save" ? "Save wheel" : "Replace saved wheel";
-                                    enabled: root.can-save-wheels && root.is-valid-name(root.wheel-name);
-                                    clicked => {
-                                        root.start-save-wheel();
-                                    }
-                                }
-                            }
-                            wheels-page := Page {
-                                vertical-stretch: 1;
-                                if root.saved-wheels.length == 0: Text {
-                                    text: "Save the wheel you have now to use it again later. Items removed after a win are saved too.";
+                            horizontal-stretch: 1;
+                            alignment: center;
+                            // Scrolls if it is very long.
+                            ScrollView {
+                                min-width: 0px;
+                                height: min(open-name.preferred-height, 66px);
+                                content-width: self.visible-width;
+                                content-height: open-name.preferred-height;
+                                open-name := Text {
+                                    width: parent.visible-width;
+                                    height: self.preferred-height;
+                                    text: root.wheel-name == "" ? "New wheel" : root.wheel-name;
                                     color: Palette.foreground;
-                                    font-size: 13px;
+                                    font-size: 16px;
+                                    font-weight: 600;
                                     wrap: word-wrap;
                                 }
-                                for saved[index] in root.saved-wheels: SavedWheelRow {
-                                    wheel: saved;
-                                    can-load: root.can-edit;
-                                    can-delete: root.can-save-wheels;
-                                    question: root.asked-wheel == index ? root.wheel-question : WheelQuestion.none;
-                                    changed has-focus => {
-                                        wheels-page.note(self.has-focus, self.absolute-position.y, self.height);
-                                    }
-                                    changed height => {
-                                        if self.question != WheelQuestion.none {
-                                            wheels-page.reveal(self.absolute-position.y, self.height);
-                                        }
-                                    }
-                                    load => {
-                                        root.start-load-wheel(index);
-                                    }
-                                    delete => {
-                                        root.focus-main();
-                                        root.ask-wheel(WheelQuestion.delete, index);
-                                    }
-                                    confirm => {
-                                        if root.wheel-question == WheelQuestion.load {
-                                            root.finish-load-wheel(index);
-                                        } else {
-                                            root.finish-delete-wheel(index);
-                                        }
-                                    }
-                                    cancel => {
-                                        root.focus-main();
-                                        root.ask-wheel(WheelQuestion.none, -1);
-                                    }
+                            }
+                            Text {
+                                min-width: 0px;
+                                text: root.wheel-is-saved ? "Saved" : "Not saved";
+                                color: Palette.foreground;
+                                opacity: 0.7;
+                                font-size: 12px;
+                            }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            // Keeps its room, so that the name does not wrap anew.
+                            Button {
+                                text: "Save";
+                                accessible-label: "Save wheel";
+                                visible: !root.wheel-is-saved && root.can-save-wheels;
+                                enabled: !root.wheel-is-saved && root.can-save-wheels;
+                                clicked => {
+                                    root.start-save();
                                 }
                             }
                         }
                     }
-                    HorizontalLayout {
-                        spacing: 8px;
-                        undo-button := IconButton {
-                            icon: @image-url("icons/undo.svg");
-                            enabled: root.can-undo;
-                            tip: root.undo-label == "" ? "Undo (Ctrl+Z)" : "Undo: " + root.undo-label + " (Ctrl+Z)";
-                            clicked => {
-                                root.start-undo();
+                    tabs := TabWidget {
+                        vertical-stretch: 1;
+                        Tab {
+                            title: "Items";
+                            VerticalLayout {
+                                padding-top: 12px;
+                                spacing: 12px;
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    name-edit := LineEdit {
+                                        placeholder-text: "New item";
+                                        enabled: root.can-edit;
+                                        accepted => {
+                                            root.add();
+                                        }
+                                    }
+                                    Button {
+                                        text: "Add";
+                                        enabled: root.can-edit && root.is-valid-name(name-edit.text);
+                                        clicked => {
+                                            root.add();
+                                        }
+                                    }
+                                }
+                                list := ListView {
+                                    vertical-stretch: 1;
+                                    // Rows scrolled out of view are destroyed.
+                                    changed content-y => {
+                                        root.scroll-count += 1;
+                                    }
+                                    // After the rows have noted their place.
+                                    private property <int> count: root.scroll-count;
+                                    changed count => {
+                                        if root.focused-row >= 0 && (root.focused-bottom + self.content-y <= 0 || root.focused-top + self.content-y >= self.visible-height) {
+                                            root.focus-main();
+                                        }
+                                    }
+                                    for item[index] in root.items: ItemRow {
+                                        item: item;
+                                        enabled: root.can-edit;
+                                        open: root.open-row == index;
+                                        panel-focused: self.open && root.panel-focused;
+                                        changed y => {
+                                            self.note-place();
+                                        }
+                                        changed height => {
+                                            self.note-place();
+                                        }
+                                        private property <int> step: self.open ? root.opening : 0;
+                                        changed step => {
+                                            if self.step > 0 {
+                                                root.reveal(self.absolute-position.y, self.height);
+                                            }
+                                        }
+                                        function note-place() {
+                                            if root.focused-row == index {
+                                                root.focused-top = self.y;
+                                                root.focused-bottom = self.y + self.height;
+                                            }
+                                        }
+                                        changed has-focus => {
+                                            if self.has-focus {
+                                                root.focused-row = index;
+                                                self.note-place();
+                                            } else if root.focused-row == index {
+                                                root.focused-row = -1;
+                                            }
+                                        }
+                                        toggle => {
+                                            root.toggle-item(index);
+                                        }
+                                        remove => {
+                                            root.focus-main();
+                                            root.remove-item(index);
+                                        }
+                                        if root.open-row == index: ItemPanel {
+                                            item: item;
+                                            enabled: root.can-edit;
+                                            swatches: root.swatches;
+                                            font: root.open-font;
+                                            styled: root.open-styled;
+                                            least-text-size: root.least-text-size;
+                                            most-text-size: root.most-text-size;
+                                            text-size-step: root.text-size-step;
+                                            text-size <=> root.text-size;
+                                            edit-text <=> root.edit-text;
+                                            wants-text <=> root.wants-text;
+                                            focus-changed(any, text) => {
+                                                root.panel-focused = any;
+                                                root.edit-focused = text;
+                                            }
+                                            reveal(top, height) => {
+                                                root.reveal(top, height);
+                                            }
+                                            save-text => {
+                                                if root.save-text(root.edit-text) {
+                                                    root.focus-main();
+                                                }
+                                            }
+                                            leave-text => {
+                                                // Not when the window lost the focus.
+                                                if root.is-active() {
+                                                    root.commit-text();
+                                                }
+                                            }
+                                            swatch-clicked(index) => {
+                                                root.swatch-clicked(index);
+                                            }
+                                            choose-color => {
+                                                root.choose-color();
+                                            }
+                                            choose-font => {
+                                                root.choose-font();
+                                            }
+                                            text-size-changed(percent) => {
+                                                root.text-size-changed(percent);
+                                            }
+                                            clear-style => {
+                                                root.focus-main();
+                                                root.clear-style();
+                                            }
+                                        }
+                                    }
+                                }
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    IconButton {
+                                        icon: @image-url("icons/undo.svg");
+                                        enabled: root.can-undo;
+                                        tip: root.undo-label == "" ? "Undo (Ctrl+Z)" : "Undo: " + root.undo-label + " (Ctrl+Z)";
+                                        clicked => {
+                                            root.start-undo();
+                                        }
+                                    }
+                                    IconButton {
+                                        icon: @image-url("icons/redo.svg");
+                                        enabled: root.can-redo;
+                                        tip: root.redo-label == "" ? "Redo (Ctrl+Y)" : "Redo: " + root.redo-label + " (Ctrl+Y)";
+                                        clicked => {
+                                            root.start-redo();
+                                        }
+                                    }
+                                    Button {
+                                        horizontal-stretch: 1;
+                                        text: root.won-count == 0 ? "Bring back won" : "Bring back won (" + root.won-count + ")";
+                                        accessible-label: "Bring back all items removed after a win";
+                                        enabled: root.can-reset;
+                                        clicked => {
+                                            root.start-reset();
+                                        }
+                                    }
+                                }
                             }
                         }
-                        IconButton {
-                            icon: @image-url("icons/redo.svg");
-                            enabled: root.can-redo;
-                            tip: root.redo-label == "" ? "Redo (Ctrl+Y)" : "Redo: " + root.redo-label + " (Ctrl+Y)";
-                            clicked => {
-                                root.start-redo();
+                        Tab {
+                            title: "Wheels";
+                            VerticalLayout {
+                                padding-top: 12px;
+                                spacing: 12px;
+                                wheels-page := Page {
+                                    vertical-stretch: 1;
+                                    if root.saved-wheels.length == 0: Text {
+                                        text: "No saved wheels yet. Save the wheel you have now to use it again later.";
+                                        color: Palette.foreground;
+                                        font-size: 14px;
+                                        wrap: word-wrap;
+                                    }
+                                    for saved in root.saved-wheels: SavedWheelRow {
+                                        wheel: saved;
+                                        can-load: root.can-edit;
+                                        can-delete: root.can-save-wheels;
+                                        changed has-focus => {
+                                            wheels-page.note(self.has-focus, self.absolute-position.y, self.height);
+                                        }
+                                        load => {
+                                            root.start-load(saved.name);
+                                        }
+                                        delete => {
+                                            root.start-delete(saved.name);
+                                        }
+                                    }
+                                }
+                                Button {
+                                    text: "Save this wheel as…";
+                                    enabled: root.can-save-wheels;
+                                    clicked => {
+                                        root.start-save-as();
+                                    }
+                                }
                             }
                         }
-                        IconButton {
-                            icon: @image-url("icons/reset.svg");
-                            enabled: root.can-reset;
-                            tip: "Reset: bring back all items removed after a win";
-                            clicked => {
-                                root.focus-main();
-                                root.reset();
-                            }
-                        }
-                        Button {
-                            horizontal-stretch: 1;
-                            text: "Wheels";
-                            enabled: root.page != PanelPage.wheels;
-                            clicked => {
-                                root.show-wheels();
-                            }
-                        }
-                    }
-                    HorizontalLayout {
-                        spacing: 8px;
-                        Button {
-                            horizontal-stretch: 1;
-                            text: root.page == PanelPage.items ? "Settings" : "Items";
-                            clicked => {
-                                root.show-page(root.page == PanelPage.items ? PanelPage.settings : PanelPage.items);
-                            }
-                        }
-                        Button {
-                            horizontal-stretch: 1;
-                            text: "Fullscreen (F11)";
-                            clicked => {
-                                root.toggle-full-screen();
+                        Tab {
+                            title: "Settings";
+                            VerticalLayout {
+                                padding-top: 12px;
+                                settings-page := Page {
+                                    GroupTitle {
+                                        text: "Winner";
+                                    }
+                                    SettingRow {
+                                        changed focused => {
+                                            settings-page.note(self.focused, self.absolute-position.y, self.height);
+                                        }
+                                        label: "After a win";
+                                        model: root.after-win-labels;
+                                        current-index <=> root.after-win;
+                                        selected => {
+                                            root.after-win-selected(root.after-win);
+                                        }
+                                    }
+                                    SettingRow {
+                                        changed focused => {
+                                            settings-page.note(self.focused, self.absolute-position.y, self.height);
+                                        }
+                                        label: "Winner stays";
+                                        model: root.closing-labels;
+                                        current-index <=> root.closing;
+                                        selected => {
+                                            root.change-win-look();
+                                        }
+                                    }
+                                    SliderRow {
+                                        changed slider-focused => {
+                                            settings-page.note(self.slider-focused, self.absolute-position.y, self.height);
+                                        }
+                                        label: "Seconds";
+                                        enabled: root.closing == 1;
+                                        minimum: root.least-seconds;
+                                        maximum: root.most-seconds;
+                                        value <=> root.closing-seconds;
+                                        selected => {
+                                            root.change-win-look();
+                                        }
+                                    }
+                                    GroupTitle {
+                                        text: "Effect";
+                                    }
+                                    SettingRow {
+                                        changed focused => {
+                                            settings-page.note(self.focused, self.absolute-position.y, self.height);
+                                        }
+                                        label: "Effect";
+                                        model: root.effect-labels;
+                                        current-index <=> root.win-effect;
+                                        selected => {
+                                            root.change-win-look();
+                                        }
+                                    }
+                                    amount := SliderRow {
+                                        changed slider-focused => {
+                                            settings-page.note(self.slider-focused, self.absolute-position.y, self.height);
+                                        }
+                                        label: "Amount";
+                                        minimum: root.least-amount;
+                                        maximum: root.most-amount;
+                                        value <=> root.win-amount;
+                                        selected => {
+                                            root.change-win-look();
+                                        }
+                                    }
+                                    Button {
+                                        changed has-focus => {
+                                            settings-page.note(self.has-focus, self.absolute-position.y, self.height);
+                                        }
+                                        text: "Preview";
+                                        enabled: root.can-edit;
+                                        clicked => {
+                                            root.focus-main();
+                                            root.preview();
+                                        }
+                                    }
+                                    GroupTitle {
+                                        text: "Spin";
+                                    }
+                                    SliderRow {
+                                        changed slider-focused => {
+                                            settings-page.note(self.slider-focused, self.absolute-position.y, self.height);
+                                        }
+                                        label: "Duration";
+                                        minimum: root.least-spin-seconds;
+                                        maximum: root.most-spin-seconds;
+                                        unit: " s";
+                                        value <=> root.spin-seconds;
+                                        selected => {
+                                            root.change-spin-look();
+                                        }
+                                    }
+                                    SliderRow {
+                                        changed slider-focused => {
+                                            settings-page.note(self.slider-focused, self.absolute-position.y, self.height);
+                                        }
+                                        label: "Speed";
+                                        minimum: root.least-spin-speed;
+                                        maximum: root.most-spin-speed;
+                                        value <=> root.spin-speed;
+                                        selected => {
+                                            root.change-spin-look();
+                                        }
+                                    }
+                                    SliderRow {
+                                        changed slider-focused => {
+                                            settings-page.note(self.slider-focused, self.absolute-position.y, self.height);
+                                        }
+                                        label: "Slowdown";
+                                        minimum: root.least-slowdown;
+                                        maximum: root.most-slowdown;
+                                        value <=> root.spin-slowdown;
+                                        selected => {
+                                            root.change-spin-look();
+                                        }
+                                    }
+                                }
                             }
                         }
                     }

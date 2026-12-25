@@ -66,7 +66,7 @@ impl SavedWheels {
     /// For each wheel, whether [`SpinWheel::load`] would give the items and
     /// settings that `wheel` has, counting those removed after a win. Automatic
     /// colours may differ.
-    pub fn matching(&self, wheel: &SpinWheel) -> Vec<bool> {
+    fn matching(&self, wheel: &SpinWheel) -> Vec<bool> {
         let fresh = wheel.fresh();
         self.wheels.iter().map(|w| w.is_like(&fresh)).collect()
     }
@@ -86,6 +86,28 @@ impl SavedWheels {
             Err(at) => self.wheels.insert(at, saved),
         }
         true
+    }
+
+    /// Whether the saved wheel that `wheel` is a copy of has all its changes.
+    pub fn is_up_to_date(&self, wheel: &SpinWheel) -> bool {
+        let saved = wheel.saved_as().and_then(|name| self.find(name));
+        saved.is_some_and(|saved| saved.is_like(&wheel.fresh()))
+    }
+
+    /// Whether nothing is lost when `wheel` goes: it is empty or like a saved
+    /// one.
+    pub fn can_discard(&self, wheel: &SpinWheel) -> bool {
+        let empty = wheel.items.is_empty() && wheel.history.is_empty();
+        empty || self.matching(wheel).contains(&true)
+    }
+
+    /// Takes `wheel` for a copy of the saved wheel that it is like, if it is of
+    /// none.
+    pub fn recognize(&self, wheel: &mut SpinWheel) {
+        if wheel.saved_as.is_none() {
+            let like = self.matching(wheel).iter().position(|m| *m);
+            wheel.saved_as = like.map(|at| self.wheels[at].name.clone());
+        }
     }
 
     /// False if there is none with this name.
@@ -150,6 +172,32 @@ impl SavedWheels {
 }
 
 impl SpinWheel {
+    /// Name of the saved wheel that this one was loaded from or last saved as.
+    /// That one may have changed or be gone.
+    pub fn saved_as(&self) -> Option<&str> {
+        self.saved_as.as_deref()
+    }
+
+    /// Like [`SavedWheels::save`]. This wheel is a copy of that one from then on.
+    pub fn save_as(&mut self, wheels: &mut SavedWheels, name: &str) -> bool {
+        let saved = wheels.save(name, self);
+        if saved {
+            self.saved_as = clean_name(name);
+        }
+        saved
+    }
+
+    /// Starts an empty wheel with the current settings. The rest is as for
+    /// [`load`](Self::load).
+    pub fn start_new(&mut self) -> bool {
+        let done = self.can_edit();
+        if done {
+            self.replace_items(Vec::new());
+            self.saved_as = None;
+        }
+        done
+    }
+
     /// Puts the items and settings of a saved wheel in place of the current
     /// ones. The result and all that undo, redo and reset could bring back are
     /// gone. False during a spin.
@@ -164,6 +212,15 @@ impl SpinWheel {
             spin_look,
             ..
         } = saved.wheel.clone();
+        self.replace_items(items);
+        self.after_win = after_win;
+        self.win_look = win_look;
+        self.spin_look = spin_look;
+        self.saved_as = Some(saved.name.clone());
+        true
+    }
+
+    fn replace_items(&mut self, items: Vec<Item>) {
         self.clear_result();
         self.history.clear();
         self.undone.clear();
@@ -172,11 +229,7 @@ impl SpinWheel {
         self.next_id += items.len() as u64;
         self.ids = (first..self.next_id).collect();
         self.items = items;
-        self.after_win = after_win;
-        self.win_look = win_look;
-        self.spin_look = spin_look;
         self.settle(None);
-        true
     }
 
     /// The items and settings as before the first win, without history or
@@ -417,6 +470,90 @@ mod tests {
             assert!(!matches(&w), "{i}");
             assert_eq!(saved(&w).matching(&w), [true], "{i}");
         }
+    }
+
+    #[test]
+    fn a_wheel_knows_what_it_is_a_copy_of() {
+        let mut wheels = SavedWheels::default();
+        let mut w = styled();
+        assert!(w.saved_as().is_none() && !wheels.is_up_to_date(&w));
+        assert!(!wheels.can_discard(&w));
+        assert!(!w.save_as(&mut wheels, " ") && w.saved_as().is_none());
+        assert!(w.save_as(&mut wheels, " my  wheel "));
+        assert_eq!(w.saved_as(), Some("my wheel"));
+        assert!(wheels.is_up_to_date(&w) && wheels.can_discard(&w));
+        win(&mut w, T0, 1);
+        assert!(wheels.is_up_to_date(&w));
+
+        w.add_item("e").unwrap();
+        assert_eq!(w.saved_as(), Some("my wheel"));
+        assert!(!wheels.is_up_to_date(&w) && !wheels.can_discard(&w));
+        // Survives a restart, but is no part of the list.
+        let back = SpinWheel::from_json(&w.to_json()).unwrap();
+        assert!(!back.repaired);
+        assert_eq!(back.wheel.saved_as(), Some("my wheel"));
+        assert!(!wheels.to_json().contains("saved_as"));
+
+        assert!(w.save_as(&mut wheels, "other"));
+        assert!(wheels.is_up_to_date(&w));
+        assert!(w.load(wheels.find("my wheel").unwrap()));
+        assert_eq!(w.saved_as(), Some("my wheel"));
+        // Without the saved one, the name is left to save it again.
+        assert!(wheels.delete("my wheel"));
+        assert_eq!(w.saved_as(), Some("my wheel"));
+        assert!(!wheels.is_up_to_date(&w) && !wheels.can_discard(&w));
+    }
+
+    #[test]
+    fn a_wheel_without_a_name_is_recognized() {
+        let wheels = saved(&styled());
+        let mut w = styled();
+        wheels.recognize(&mut w);
+        assert_eq!(w.saved_as(), Some("x"));
+        let mut other = SpinWheel::with_names(["a"]);
+        wheels.recognize(&mut other);
+        assert!(other.saved_as().is_none());
+        assert!(other.save_as(&mut SavedWheels::default(), "y"));
+        assert!(other.load(&wheels.wheels()[0]));
+        other.saved_as = Some("y".into());
+        wheels.recognize(&mut other);
+        assert_eq!(other.saved_as(), Some("y"));
+    }
+
+    #[test]
+    fn a_new_wheel_is_empty_and_keeps_the_settings() {
+        let mut wheels = SavedWheels::default();
+        let mut w = styled();
+        assert!(w.save_as(&mut wheels, "x"));
+        let end = w.start_spin(T0, 1).unwrap();
+        assert!(!w.start_new() && w.items().len() == 4);
+        assert!(w.update(end));
+        assert!(w.start_new());
+        assert!(w.items().is_empty() && w.saved_as().is_none());
+        assert_eq!(w.state(), SpinState::Idle);
+        assert!(!w.can_undo() && !w.can_reset() && !w.is_celebrating(end));
+        assert_eq!(w.spin_look(), styled().spin_look());
+        assert_eq!(w.after_win(), AfterWin::Remove);
+        assert!(wheels.can_discard(&w) && !wheels.is_up_to_date(&w));
+        // What can still be undone would be lost.
+        w.add_item("a").unwrap();
+        w.remove_item(0).unwrap();
+        assert!(!wheels.can_discard(&w));
+    }
+
+    #[test]
+    fn items_won_are_counted() {
+        let mut w = styled();
+        w.remove_item(0).unwrap();
+        assert_eq!(w.won_count(), 0);
+        let now = win(&mut w, T0, 1);
+        assert_eq!(w.won_count(), 1);
+        let end = now + w.start_spin(now, 2).unwrap();
+        assert!(w.update(end));
+        // The second is about to be removed.
+        assert_eq!((w.won_count(), w.items().len()), (2, 2));
+        assert!(w.reset());
+        assert_eq!((w.won_count(), w.items().len()), (0, 3));
     }
 
     #[test]

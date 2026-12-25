@@ -25,6 +25,8 @@ use spin_wheel_core::{
     Stage, TextSize, WheelView, WinEffect, WinLook, WinnerStatus, is_valid_name,
 };
 
+use unicode_segmentation::UnicodeSegmentation;
+
 use text::{Face, Fit, Fitter, SliceFit};
 
 use store::{SaveError, Saver, Settled, Stored};
@@ -116,6 +118,9 @@ struct App {
     save_error: RefCell<String>,
     wheels: RefCell<SavedWheels>,
     wheel_rows: Rc<VecModel<SavedWheelView>>,
+    /// The entries of `AFTER_WIN` and `EFFECTS` in the menu.
+    after_win_menu: Rc<VecModel<MenuChoice>>,
+    effect_menu: Rc<VecModel<MenuChoice>>,
     /// As for the current wheel.
     wheels_saver: RefCell<Option<Saver>>,
     wheels_stored: Cell<Option<Stored>>,
@@ -437,38 +442,44 @@ impl App {
     /// Changes only the rows that differ.
     fn show_wheels(&self, window: &AppWindow, wheel: &SpinWheel) {
         let wheels = self.wheels.borrow();
-        let in_use = wheels.matching(wheel);
-        for (row, (saved, in_use)) in wheels.wheels().iter().zip(&in_use).enumerate() {
-            let view = saved_wheel_view(saved, *in_use);
-            match self.wheel_rows.row_data(row) {
-                Some(shown) if shown == view => {}
-                Some(_) => self.wheel_rows.set_row_data(row, view),
-                None => self.wheel_rows.push(view),
-            }
-        }
-        while self.wheel_rows.row_count() > wheels.wheels().len() {
-            self.wheel_rows.remove(self.wheel_rows.row_count() - 1);
-        }
-        let nothing = wheel.items().is_empty() && !wheel.can_undo();
-        window.set_wheel_is_saved(nothing || in_use.contains(&true));
+        let up_to_date = wheels.is_up_to_date(wheel);
+        let open = wheel.saved_as().and_then(|name| wheels.find(name));
+        let open = open.map(SavedWheel::name);
+        let views = wheels
+            .wheels()
+            .iter()
+            .map(|saved| saved_wheel_view(saved, open == Some(saved.name()), up_to_date));
+        show_in(&self.wheel_rows, views);
+        window.set_wheel_name(wheel.saved_as().unwrap_or_default().into());
+        window.set_wheel_is_saved(up_to_date);
+        window.set_can_discard(wheels.can_discard(wheel));
+        show_choice(&self.after_win_menu, &AFTER_WIN, wheel.after_win());
+        show_choice(&self.effect_menu, &EFFECTS, wheel.win_look().effect);
     }
 
-    /// Puts a saved wheel in place of the current one.
-    fn load_wheel(self: &Rc<Self>, index: usize) {
-        let Some(saved) = self.wheels.borrow().wheels().get(index).cloned() else {
-            return;
-        };
-        if self.act(|wheel, _| wheel.load(&saved))
-            && let Some(window) = self.window.upgrade()
-        {
-            window.set_wheel_name(saved.name().into());
+    /// Choosing the checked entry of a menu again unchecks it.
+    fn check_menu_again(self: &Rc<Self>) {
+        let app = Rc::downgrade(self);
+        Timer::single_shot(MENU_DELAY, move || {
+            if let Some(app) = app.upgrade() {
+                app.refresh();
+            }
+        });
+    }
+
+    fn act_and_show_settings(self: &Rc<Self>, act: impl FnOnce(&mut SpinWheel, Duration)) {
+        self.act(act);
+        if let Some(window) = self.window.upgrade() {
             show_settings(&window, &self.wheel.borrow());
         }
     }
 
-    fn change_wheels(self: &Rc<Self>, change: impl FnOnce(&mut SavedWheels, &SpinWheel)) {
-        change(&mut self.wheels.borrow_mut(), &self.wheel.borrow());
+    fn change_wheels(self: &Rc<Self>, change: impl FnOnce(&mut SavedWheels, &mut SpinWheel)) {
+        let mut wheels = self.wheels.borrow().clone();
+        change(&mut wheels, &mut self.wheel.borrow_mut());
+        self.wheels.replace(wheels);
         self.refresh();
+        self.note_change();
         self.save_wheels();
     }
 
@@ -607,13 +618,65 @@ fn add_notice(window: &AppWindow, notice: String) {
     window.set_notice(join_notices(&notices).into());
 }
 
-fn saved_wheel_view(saved: &SavedWheel, in_use: bool) -> SavedWheelView {
+/// Changes only the rows that differ.
+fn show_in<T: Clone + PartialEq + 'static>(rows: &VecModel<T>, views: impl Iterator<Item = T>) {
+    let mut count = 0;
+    for view in views {
+        match rows.row_data(count) {
+            Some(shown) if shown == view => {}
+            Some(_) => rows.set_row_data(count, view),
+            None => rows.push(view),
+        }
+        count += 1;
+    }
+    while rows.row_count() > count {
+        rows.remove(rows.row_count() - 1);
+    }
+}
+
+fn show_choice<T: Copy + PartialEq>(rows: &VecModel<MenuChoice>, entries: &[(T, &str)], chosen: T) {
+    let views = entries.iter().map(|(value, text)| MenuChoice {
+        text: (*text).into(),
+        checked: *value == chosen,
+    });
+    show_in(rows, views);
+}
+
+/// Until the native menu has taken over a change of its checks. It does so after
+/// the event and compares them with those before.
+const MENU_DELAY: Duration = Duration::from_millis(50);
+
+/// A name for the native menu, where `&` marks a key and texts do not wrap.
+fn menu_text(text: &str) -> String {
+    const MOST: usize = 40;
+    let mut start: String = text.graphemes(true).take(MOST).collect();
+    if start.len() < text.len() {
+        start.push('…');
+    }
+    start.replace('&', "&&")
+}
+
+fn menu_title(action: &str, change: Option<Change>) -> SharedString {
+    match change {
+        Some(change) => slint::format!("{action}: {}", menu_text(&describe(change))),
+        None => action.into(),
+    }
+}
+
+fn saved_wheel_view(saved: &SavedWheel, open: bool, up_to_date: bool) -> SavedWheelView {
     let count = saved.items().len();
     let items = if count == 1 { "item" } else { "items" };
-    let in_use = if in_use { ", in use" } else { "" };
+    let state = if open && !up_to_date {
+        ", changed on the wheel"
+    } else {
+        ""
+    };
     SavedWheelView {
         name: saved.name().into(),
-        details: slint::format!("{count} {items}{in_use}"),
+        details: slint::format!("{count} {items}{state}"),
+        title: menu_text(saved.name()).into(),
+        checked: open,
+        on_wheel: open && up_to_date,
     }
 }
 
@@ -702,6 +765,9 @@ fn show_state(window: &AppWindow, wheel: &SpinWheel, now: Duration) {
     window.set_can_undo(wheel.can_undo());
     window.set_can_reset(wheel.can_reset());
     window.set_undo_label(wheel.undo_change().map(describe).unwrap_or_default().into());
+    window.set_undo_title(menu_title("Undo", wheel.undo_change()));
+    window.set_redo_title(menu_title("Redo", wheel.redo_change()));
+    window.set_won_count(wheel.won_count() as i32);
     window.set_can_redo(wheel.can_redo());
     window.set_redo_label(wheel.redo_change().map(describe).unwrap_or_default().into());
     let big = wheel.big_result(now);
@@ -855,7 +921,9 @@ fn create(
 
     let (wheel, stored) = store::read(folder.clone());
     let (wheels, wheels_stored) = store::read_wheels(folder);
-    let wheel = wheel.unwrap_or_else(|| SpinWheel::with_names(SAMPLES));
+    let mut wheel = wheel.unwrap_or_else(|| SpinWheel::with_names(SAMPLES));
+    let wheels = wheels.unwrap_or_default();
+    wheels.recognize(&mut wheel);
     let text = wheel.to_json();
     let app = Rc::new(App {
         view: RefCell::new(WheelView::new(&wheel, Duration::ZERO)),
@@ -876,8 +944,10 @@ fn create(
         stored: Cell::new(Some(stored)),
         text: RefCell::new(text),
         save_error: RefCell::default(),
-        wheels: RefCell::new(wheels.unwrap_or_default()),
+        wheels: RefCell::new(wheels),
         wheel_rows: Rc::new(VecModel::default()),
+        after_win_menu: Rc::new(VecModel::default()),
+        effect_menu: Rc::new(VecModel::default()),
         wheels_saver: RefCell::new(None),
         wheels_stored: Cell::new(Some(wheels_stored)),
         wheels_error: RefCell::default(),
@@ -1108,26 +1178,62 @@ fn create(
         a.act(|wheel, _| wheel.reset());
     });
     let a = app.clone();
-    window.on_is_wheel_name_taken(move |name, _| a.wheels.borrow().find(&name).is_some());
+    window.on_is_wheel_name_taken(move |name| a.wheels.borrow().find(&name).is_some());
     let a = app.clone();
     window.on_save_wheel(move |name| {
         a.change_wheels(|wheels, wheel| {
-            wheels.save(&name, wheel);
+            wheel.save_as(wheels, &name);
         });
     });
     let a = app.clone();
-    window.on_load_wheel(move |index| {
-        if let Ok(index) = usize::try_from(index) {
-            a.load_wheel(index);
+    window.on_load_wheel(move |name| {
+        let saved = a.wheels.borrow().find(&name).cloned();
+        if let Some(saved) = saved {
+            a.act_and_show_settings(|wheel, _| {
+                wheel.load(&saved);
+            });
         }
     });
     let a = app.clone();
-    window.on_delete_wheel(move |index| {
+    window.on_delete_wheel(move |name| {
         a.change_wheels(|wheels, _| {
-            let index = usize::try_from(index).ok();
-            let saved = index.and_then(|i| wheels.wheels().get(i));
-            if let Some(name) = saved.map(|s| s.name().to_owned()) {
-                wheels.delete(&name);
+            wheels.delete(&name);
+        });
+    });
+    let a = app.clone();
+    window.on_new_wheel(move || {
+        a.act(|wheel, _| wheel.start_new());
+    });
+    let a = app.clone();
+    window.on_choose_after_win(move |index| {
+        let chosen = a.wheel.borrow().after_win();
+        match entry(&AFTER_WIN, index) {
+            Some(mode) if mode != chosen => {
+                a.act_and_show_settings(|wheel, now| wheel.set_after_win(mode, now));
+            }
+            _ => a.check_menu_again(),
+        }
+    });
+    let a = app.clone();
+    window.on_choose_effect(move |index| {
+        let look = a.wheel.borrow().win_look();
+        match entry(&EFFECTS, index) {
+            Some(effect) if effect != look.effect => {
+                let look = WinLook { effect, ..look };
+                a.act_and_show_settings(|wheel, now| wheel.set_win_look(look, now));
+            }
+            _ => a.check_menu_again(),
+        }
+    });
+    let a = app.clone();
+    window.on_open_from_menu(move |name| {
+        let app = Rc::downgrade(&a);
+        Timer::single_shot(MENU_DELAY, move || {
+            if let Some(app) = app.upgrade() {
+                app.refresh();
+                if let Some(window) = app.window.upgrade() {
+                    window.invoke_start_load(name);
+                }
             }
         });
     });
@@ -1160,6 +1266,8 @@ fn create(
     window.set_least_seconds(CloseDelay::MIN.level().into());
     window.set_most_seconds(CloseDelay::MAX.level().into());
     window.set_saved_wheels(app.wheel_rows.clone().into());
+    window.set_after_win_menu(app.after_win_menu.clone().into());
+    window.set_effect_menu(app.effect_menu.clone().into());
     show_settings(&window, &app.wheel.borrow());
     app.refresh();
     Ok((window, app))
@@ -2015,20 +2123,48 @@ mod tests {
         enabled.unwrap() == "true"
     }
 
-    /// The button whose screen reader label starts with `start`.
+    /// The button whose screen reader label is or starts with `start`. Those of
+    /// an open dialog hide the others.
     fn button(window: &AppWindow, start: &str) -> ItemRc {
-        let found = RefCell::new(Vec::new());
-        let root = WindowInner::from_pub(window.window()).component();
-        ItemRc::new_root(root).visit_descendants(|item| {
-            if item.accessible_role() == AccessibleRole::Button && label_of(item).starts_with(start)
-            {
-                found.borrow_mut().push(item.clone());
+        let inner = WindowInner::from_pub(window.window());
+        let popups = inner.active_popups();
+        let mut roots: Vec<_> = popups.iter().map(|p| p.component.clone()).collect();
+        roots.reverse();
+        roots.push(inner.component());
+        for root in roots {
+            let found = RefCell::new(Vec::new());
+            ItemRc::new_root(root).visit_descendants(|item| {
+                if item.accessible_role() == AccessibleRole::Button
+                    && label_of(item).starts_with(start)
+                {
+                    found.borrow_mut().push(item.clone());
+                }
+                ControlFlow::<()>::Continue(())
+            });
+            let mut found = found.into_inner();
+            if found.iter().any(|b| label_of(b) == start) {
+                found.retain(|b| label_of(b) == start);
             }
-            ControlFlow::<()>::Continue(())
-        });
-        let mut found = found.into_inner();
-        assert_eq!(found.len(), 1, "{start}");
-        found.remove(0)
+            if !found.is_empty() {
+                assert_eq!(found.len(), 1, "{start}");
+                return found.remove(0);
+            }
+        }
+        panic!("no {start}");
+    }
+
+    /// All texts of the open dialog, empty for none.
+    fn dialog(window: &AppWindow) -> String {
+        let mut text = String::new();
+        let inner = WindowInner::from_pub(window.window());
+        if let Some(popup) = inner.active_popups().last() {
+            ItemRc::new_root(popup.component.clone()).visit_descendants(|item| {
+                text.push_str(&text_of(item));
+                text.push('\n');
+                ControlFlow::<()>::Continue(())
+            });
+        }
+        text
     }
 
     /// Text and place of the open tooltip.
@@ -2070,22 +2206,32 @@ mod tests {
     }
 
     #[test]
-    fn undo_redo_and_reset_are_one_row_of_icons() {
-        let (window, _app) = open();
+    fn undo_redo_and_bringing_back_are_one_row() {
+        let (window, app) = open();
         resize(&window, (680.0, 520.0));
-        let row = ["Undo", "Redo", "Reset"].map(|b| bounds(&button(&window, b)));
-        for pair in row.windows(2) {
-            assert!(pair[0].right < pair[1].left && pair[0].top == pair[1].top);
+        let row = || ["Undo", "Redo", "Bring back"].map(|b| bounds(&button(&window, b)));
+        for pair in row().windows(2) {
+            assert!(pair[0].right < pair[1].left);
         }
-        for button in &row {
-            assert_eq!(button.right - button.left, 48.0);
+        for button in &row()[..2] {
+            assert_eq!(
+                (button.right - button.left, button.top),
+                (48.0, row()[0].top)
+            );
         }
-        let below = bounds(&button(&window, "Settings"));
-        // The spacing of the panel, with nothing in between.
-        assert_eq!(below.top - row[0].bottom, 12.0);
-        for text in ["Undo", "Redo", "Reset"] {
+        assert!(row()[2].right <= 680.0 - 20.0 && row()[0].bottom <= window.get_page_bottom());
+        assert!(window.get_list_bottom() < row()[0].top);
+        for text in ["Undo", "Redo"] {
             assert_eq!(count_text(&window, text), 0);
         }
+        assert_eq!(count_text(&window, "Bring back won"), 1);
+        assert_eq!(count_text(&window, "Bring back won ("), 0);
+        win(&app, AfterWin::Remove);
+        remove_now(&app);
+        assert_eq!(count_text(&window, "Bring back won (1)"), 1);
+        push(&window, "Bring back");
+        assert_eq!(item_names(&app), SAMPLES);
+        assert_eq!(count_text(&window, "Bring back won ("), 0);
     }
 
     #[test]
@@ -2096,7 +2242,8 @@ mod tests {
             let mut images = all::<ImageItem>(&window);
             images.retain(|(item, _)| {
                 let icon = bounds(item);
-                icon.left >= place.left
+                item.is_visible()
+                    && icon.left >= place.left
                     && icon.right <= place.right
                     && icon.top >= place.top
                     && icon.bottom <= place.bottom
@@ -2107,7 +2254,7 @@ mod tests {
             let pixels = image.source().to_rgba8().unwrap();
             (pixels.as_bytes().to_vec(), image.colorize().color())
         };
-        let icons = ["Undo", "Redo", "Reset"].map(icon);
+        let icons = ["Undo", "Redo", "Fullscreen"].map(icon);
         assert!(icons[0].0 != icons[1].0 && icons[1].0 != icons[2].0 && icons[0].0 != icons[2].0);
         assert_ne!(icons[0].1.alpha(), 0);
         window.invoke_remove_item(0);
@@ -2123,19 +2270,19 @@ mod tests {
         let enabled = |name: &str| is_enabled(&button(&window, name));
         assert_eq!(label("Undo"), "Undo (Ctrl+Z)");
         assert_eq!(label("Redo"), "Redo (Ctrl+Y)");
-        assert!(!enabled("Undo") && !enabled("Redo") && !enabled("Reset"));
+        assert!(!enabled("Undo") && !enabled("Redo") && !enabled("Bring back"));
         win(&app, AfterWin::Remove);
         remove_now(&app);
         let name = window.get_undo_label();
         assert!(name.starts_with("restore "));
         assert_eq!(label("Undo"), format!("Undo: {name} (Ctrl+Z)"));
-        assert!(enabled("Undo") && !enabled("Redo") && enabled("Reset"));
-        assert!(label("Reset").contains("all items removed after a win"));
+        assert!(enabled("Undo") && !enabled("Redo") && enabled("Bring back"));
+        assert!(label("Bring back").contains("all items removed after a win"));
         button(&window, "Undo").accessible_action(&AccessibilityAction::Default);
         settle();
         let name = name.replace("restore", "remove");
         assert_eq!(label("Redo"), format!("Redo: {name} (Ctrl+Y)"));
-        assert!(enabled("Redo") && !enabled("Undo") && !enabled("Reset"));
+        assert!(enabled("Redo") && !enabled("Undo") && !enabled("Bring back"));
     }
 
     #[test]
@@ -2158,7 +2305,7 @@ mod tests {
         press(&window, Key::Tab);
         assert!(focused("Redo"));
         press(&window, Key::Tab);
-        assert!(focused("Reset"));
+        assert!(focused("Bring back"));
         let count = item_names(&app).len();
         press(&window, " ");
         assert_eq!(item_names(&app).len(), count + 1);
@@ -2181,10 +2328,7 @@ mod tests {
             for (button, text) in [
                 (&undo, format!("Undo: restore {name} (Ctrl+Z)")),
                 (&button(&window, "Redo"), "Redo (Ctrl+Y)".into()),
-                (
-                    &button(&window, "Reset"),
-                    label_of(&button(&window, "Reset")).into(),
-                ),
+                (&button(&window, "Fullscreen"), "Fullscreen (F11)".into()),
                 (&undo, format!("Undo: restore {name} (Ctrl+Z)")),
             ] {
                 point_at(&window, button);
@@ -2444,7 +2588,7 @@ mod tests {
 
     #[test]
     fn keys_work_after_the_open_row_goes() {
-        // Chevron, ×, text, swatches, colours, defaults, font and size.
+        // Row, ×, text, swatches, colours, font, size and defaults.
         for target in 0..19 {
             let (window, app) = open();
             win(&app, AfterWin::Remove);
@@ -2507,7 +2651,7 @@ mod tests {
             settle();
             let open = usize::from(row >= 0);
             let all: Vec<_> = visible_texts(&window).iter().map(text_of).collect();
-            assert_eq!(count_text(&window, "Use defaults"), open, "{row} {all:?}");
+            assert_eq!(count_text(&window, "Text size"), open, "{row} {all:?}");
             assert_eq!(count_text(&window, "▾"), open, "{row} {all:?}");
         }
     }
@@ -2541,7 +2685,7 @@ mod tests {
     #[test]
     fn opening_the_last_row_scrolls_once_exactly_to_the_end() {
         // Where the open row fits.
-        for height in (560..=820).step_by(20) {
+        for height in (600..=860).step_by(20) {
             for other in [None, Some(0), Some(6)] {
                 let (window, _app) = open();
                 resize(&window, (800.0, height as f32));
@@ -2838,6 +2982,14 @@ mod tests {
         press(&window, Key::Escape);
         assert!(inner.active_popups().is_empty());
         assert_space_spins(&window, &app);
+
+        // The smallest window shows all of it.
+        let (window, _app) = open();
+        resize(&window, (680.0, 520.0));
+        window.invoke_show_shortcuts();
+        settle();
+        let close = bounds(&button(&window, "Close"));
+        assert!(close.bottom <= 510.0, "{close:?}");
     }
 
     /// What is drawn of the spin button, in window coordinates.
@@ -3767,7 +3919,7 @@ mod tests {
         resize(&window, (680.0, 520.0));
         window.invoke_show_settings();
         settle();
-        let (top, bottom) = (window.get_list_top(), window.get_undo_top());
+        let (top, bottom) = (window.get_list_top(), window.get_page_bottom());
         tab_to(&window, || window.get_setting_focused());
         let mut seen = Vec::new();
         while window.get_setting_focused() {
@@ -3909,9 +4061,13 @@ mod tests {
     }
 
     fn save_as(window: &AppWindow, name: &str) {
-        window.set_wheel_name(name.into());
         settle();
-        push(window, "Save wheel");
+        window.invoke_start_save_as();
+        // The name in the box is selected.
+        settle();
+        press(window, name);
+        press(window, Key::Return);
+        assert!(dialog(window).is_empty(), "{name}");
     }
 
     /// Names and details of the saved wheels.
@@ -3929,39 +4085,137 @@ mod tests {
     fn a_saved_wheel_is_used_again() {
         let dir = tempdir().unwrap();
         let (window, app) = open_with(dir.path());
+        let shown = |window: &AppWindow| {
+            let state = ["Saved", "Not saved"].map(|t| count_text(window, t));
+            (window.get_wheel_name().to_string(), state)
+        };
         window.invoke_show_wheels();
         settle();
-        assert_eq!(count_text(&window, "Save the wheel you have now"), 1);
-        assert!(!is_enabled(&button(&window, "Save wheel")));
+        assert_eq!(count_text(&window, "No saved wheels yet"), 1);
+        assert_eq!(shown(&window), (String::new(), [0, 1]));
+        assert_eq!(count_text(&window, "New wheel"), 1);
         save_as(&window, "Lunch");
-        assert_eq!(count_text(&window, "Save the wheel you have now"), 0);
+        assert_eq!(count_text(&window, "No saved wheels yet"), 0);
+        assert_eq!(shown(&window), ("Lunch".into(), [1, 0]));
         let row = |details: &str| [("Lunch".to_string(), details.to_string())];
-        assert_eq!(saved_wheels(&window), row("8 items, in use"));
-        assert_eq!(count_text(&window, "Lunch"), 1);
+        assert_eq!(saved_wheels(&window), row("8 items"));
+        assert_eq!(count_text(&window, "On the wheel"), 1);
+        // Above the tabs and in the list.
+        assert_eq!(count_text(&window, "Lunch"), 2);
 
         // Another day.
         app.close().unwrap();
         let (window, app) = open_with(dir.path());
         window.invoke_show_wheels();
         settle();
-        assert_eq!(saved_wheels(&window), row("8 items, in use"));
+        assert_eq!(shown(&window), ("Lunch".into(), [1, 0]));
         for _ in 0..3 {
             win(&app, AfterWin::Ask);
             window.invoke_remove_winner();
         }
         settle();
-        assert_eq!(item_names(&app).len(), 5);
-        assert_eq!(saved_wheels(&window), row("8 items, in use"));
+        assert_eq!((item_names(&app).len(), window.get_won_count()), (5, 3));
+        assert_eq!(shown(&window), ("Lunch".into(), [1, 0]));
+        assert_eq!(count_text(&window, "On the wheel"), 1);
         // Nothing is lost, so there is no question.
-        push(&window, "Load Lunch");
+        window.invoke_start_load("Lunch".into());
+        settle();
+        assert!(dialog(&window).is_empty());
         assert_eq!(item_names(&app), SAMPLES);
         assert!(!window.get_can_undo() && !window.get_can_reset());
-        assert_eq!(window.get_wheel_name(), "Lunch");
         assert_space_spins(&window, &app);
-        assert!(!is_enabled(&button(&window, "Load Lunch")));
         app.close().unwrap();
         let (_window, app) = open_with(dir.path());
         assert_eq!(item_names(&app), SAMPLES);
+    }
+
+    #[test]
+    fn save_updates_the_open_wheel() {
+        let dir = tempdir().unwrap();
+        let (window, app) = open_with(dir.path());
+        assert!(button(&window, "Save wheel").is_visible());
+        // Without a name, it asks for one.
+        push(&window, "Save wheel");
+        assert!(dialog(&window).contains("Save wheel as"));
+        assert!(!is_enabled(&button(&window, "Save")));
+        press(&window, "Lunch");
+        push(&window, "Save");
+        assert_eq!(saved_wheels(&window), [("Lunch".into(), "8 items".into())]);
+        assert!(!button(&window, "Save wheel").is_visible());
+
+        assert!(window.invoke_add_item("New".into()));
+        settle();
+        let changed = "8 items, changed on the wheel";
+        assert_eq!(saved_wheels(&window), [("Lunch".into(), changed.into())]);
+        push(&window, "Save wheel");
+        assert!(dialog(&window).is_empty());
+        assert_eq!(saved_wheels(&window), [("Lunch".into(), "9 items".into())]);
+        assert!(!button(&window, "Save wheel").is_visible());
+
+        // By key, also after a restart and while typing.
+        assert!(window.invoke_add_item("Newer".into()));
+        app.close().unwrap();
+        let (window, app) = open_with(dir.path());
+        assert!(!window.get_wheel_is_saved());
+        tab_to(&window, || window.get_name_focused());
+        press_with(&window, &[Key::Control], "s");
+        assert!(dialog(&window).is_empty() && window.get_wheel_is_saved());
+        assert_eq!(saved_wheels(&window), [("Lunch".into(), "10 items".into())]);
+        press_with(&window, &[Key::Control, Key::Shift], "S");
+        assert!(dialog(&window).contains("It will be replaced"));
+        press(&window, "Dinner");
+        assert!(!dialog(&window).contains("It will be replaced"));
+        press(&window, Key::Return);
+        assert_eq!(window.get_wheel_name(), "Dinner");
+        assert_eq!(saved_wheels(&window).len(), 2);
+        assert_space_spins(&window, &app);
+    }
+
+    #[test]
+    fn a_new_wheel_starts_empty() {
+        let dir = tempdir().unwrap();
+        let (window, app) = open_with(dir.path());
+        window.invoke_show_settings();
+        settle();
+        press_with(&window, &[Key::Control], "n");
+        assert!(dialog(&window).contains("Save this wheel first?"));
+        push(&window, "Cancel");
+        assert_eq!(item_names(&app), SAMPLES);
+        assert_eq!(window.get_page(), 2);
+
+        // Saving it needs a name, and goes on from there.
+        press_with(&window, &[Key::Control], "n");
+        push(&window, "Save");
+        assert!(dialog(&window).contains("Save wheel as"));
+        press(&window, "Lunch");
+        press(&window, Key::Return);
+        assert!(dialog(&window).is_empty());
+        assert!(item_names(&app).is_empty() && window.get_wheel_name().is_empty());
+        assert_eq!(window.get_page(), 0);
+        assert_eq!(saved_wheels(&window), [("Lunch".into(), "8 items".into())]);
+
+        // Nothing to lose.
+        press_with(&window, &[Key::Control], "n");
+        assert!(dialog(&window).is_empty());
+        assert!(window.invoke_add_item("a".into()));
+        settle();
+        press_with(&window, &[Key::Control], "n");
+        push(&window, "Don't save");
+        assert!(dialog(&window).is_empty() && item_names(&app).is_empty());
+        assert_eq!(saved_wheels(&window).len(), 1);
+
+        // A cancelled question is over.
+        assert!(window.invoke_add_item("a".into()));
+        settle();
+        press_with(&window, &[Key::Control], "n");
+        press(&window, Key::Escape);
+        save_as(&window, "One");
+        assert_eq!(item_names(&app), ["a"]);
+        assert_space_spins(&window, &app);
+        // Not during a spin.
+        press_with(&window, &[Key::Control], "n");
+        assert!(dialog(&window).is_empty());
+        assert_eq!(item_names(&app), ["a"]);
     }
 
     #[test]
@@ -3978,21 +4232,21 @@ mod tests {
         window.invoke_after_win_selected(2);
         assert!(window.invoke_add_item("New".into()));
         settle();
-        assert_eq!(saved_wheels(&window)[0].1, "8 items");
 
-        let question = || count_text(&window, "The wheel you have now is not saved");
+        let question = || dialog(&window).contains("Save the changes to Lunch first?");
         push(&window, "Load Lunch");
-        assert_eq!((question(), item_names(&app).len()), (1, 9));
+        assert_eq!((question(), item_names(&app).len()), (true, 9));
         push(&window, "Cancel");
-        assert_eq!((question(), item_names(&app).len()), (0, 9));
+        assert_eq!((question(), item_names(&app).len()), (false, 9));
         push(&window, "Load Lunch");
         press(&window, Key::Escape);
-        assert_eq!((question(), item_names(&app).len()), (0, 9));
+        assert_eq!((question(), item_names(&app).len()), (false, 9));
         push(&window, "Load Lunch");
-        push(&window, "Replace it");
-        assert_eq!(question(), 0);
+        push(&window, "Don't save");
+        assert!(!question());
         assert_eq!(item_names(&app), SAMPLES);
-        assert_eq!(saved_wheels(&window)[0].1, "8 items, in use");
+        assert_eq!(saved_wheels(&window)[0].1, "8 items");
+        assert!(window.get_wheel_is_saved());
         // The settings page shows what was loaded.
         assert_eq!((window.get_after_win(), window.get_closing()), (1, 1));
         assert_eq!((window.get_win_effect(), window.get_win_amount()), (3, 8.0));
@@ -4002,6 +4256,19 @@ mod tests {
             (9.0, 2.0)
         );
         assert_eq!(window.get_spin_slowdown(), 4.0);
+
+        // Saved under its name, then the other is loaded.
+        save_as(&window, "Dinner");
+        assert!(window.invoke_add_item("New".into()));
+        settle();
+        push(&window, "Load Lunch");
+        push(&window, "Save");
+        assert_eq!(window.get_wheel_name(), "Lunch");
+        assert_eq!(item_names(&app), SAMPLES);
+        assert_eq!(
+            saved_wheels(&window)[0],
+            ("Dinner".into(), "9 items".into())
+        );
         assert_space_spins(&window, &app);
     }
 
@@ -4009,18 +4276,15 @@ mod tests {
     fn a_text_being_typed_counts_as_a_change() {
         let dir = tempdir().unwrap();
         let (window, app) = open_with(dir.path());
-        window.invoke_show_wheels();
         save_as(&window, "Lunch");
         window.invoke_start_edit(0);
         settle();
         window.set_edit_text("Typed".into());
-        push(&window, "Load Lunch");
-        assert_eq!(
-            count_text(&window, "The wheel you have now is not saved"),
-            1
-        );
+        window.invoke_start_load("Lunch".into());
+        settle();
+        assert!(dialog(&window).contains("Save the changes to Lunch first?"));
         assert_eq!(item_names(&app)[0], "Typed");
-        push(&window, "Replace it");
+        push(&window, "Don't save");
         assert_eq!(item_names(&app), SAMPLES);
         assert_eq!(window.get_open_row(), -1);
     }
@@ -4029,18 +4293,20 @@ mod tests {
     fn a_taken_name_replaces_the_saved_wheel() {
         let dir = tempdir().unwrap();
         let (window, app) = open_with(dir.path());
-        window.invoke_show_wheels();
         save_as(&window, "Lunch");
         save_as(&window, "Dinner");
         assert!(window.invoke_add_item("New".into()));
-        window.set_wheel_name(" lunch".into());
+        window.invoke_start_save_as();
         settle();
-        push(&window, "Replace saved wheel");
-        let expected = [("Dinner", "8 items"), ("lunch", "9 items, in use")];
+        press(&window, " lunch");
+        assert!(dialog(&window).contains("It will be replaced"));
+        push(&window, "Replace");
+        let expected = [("Dinner", "8 items"), ("lunch", "9 items")];
         assert_eq!(
             saved_wheels(&window),
             expected.map(|(n, d)| (n.to_string(), d.to_string()))
         );
+        assert_eq!(window.get_wheel_name(), "lunch");
         assert_space_spins(&window, &app);
         app.close().unwrap();
         let (window, _app) = open_with(dir.path());
@@ -4056,40 +4322,43 @@ mod tests {
             save_as(&window, name);
         }
         push(&window, "Delete b");
-        assert_eq!(count_text(&window, "Delete this saved wheel"), 1);
+        assert!(dialog(&window).contains("Delete b?"));
         push(&window, "Cancel");
         assert_eq!(saved_wheels(&window).len(), 3);
         push(&window, "Delete b");
-        push(&window, "Delete it");
-        assert_eq!(count_text(&window, "Delete this saved wheel"), 0);
+        push(&window, "Delete");
+        assert!(dialog(&window).is_empty());
         let names = |window: &AppWindow| {
             let wheels = saved_wheels(window);
             wheels.into_iter().map(|w| w.0).collect::<Vec<_>>()
         };
         assert_eq!(names(&window), ["a", "c"]);
+        // The open one leaves its items and its name.
+        push(&window, "Delete c");
+        push(&window, "Delete");
         assert_eq!(item_names(&app), SAMPLES);
+        assert_eq!(window.get_wheel_name(), "c");
+        assert!(!window.get_wheel_is_saved());
         assert_space_spins(&window, &app);
         app.close().unwrap();
         let (window, _app) = open_with(dir.path());
-        assert_eq!(names(&window), ["a", "c"]);
+        assert_eq!(names(&window), ["a"]);
     }
 
     #[test]
     fn typing_a_wheel_name_is_not_a_shortcut() {
         let dir = tempdir().unwrap();
         let (window, app) = open_with(dir.path());
-        window.invoke_show_wheels();
         win(&app, AfterWin::Ask);
-        tab_to(&window, || window.get_wheel_name_focused());
+        window.invoke_start_save_as();
+        settle();
         for key in ["k", "r", " ", "z"] {
             press(&window, key);
         }
-        assert_eq!(window.get_wheel_name(), "kr z");
         let status = app.wheel.borrow().winner_status();
         assert_eq!(status, Some(WinnerStatus::Asking));
         press(&window, Key::Return);
         assert_eq!(saved_wheels(&window)[0].0, "kr z");
-        assert!(!window.get_wheel_name_focused());
         press(&window, "k");
         let status = app.wheel.borrow().winner_status();
         assert_eq!(status, Some(WinnerStatus::Kept));
@@ -4100,10 +4369,7 @@ mod tests {
         let dir = tempdir().unwrap();
         let (window, app) = open_with(dir.path());
         resize(&window, (680.0, 520.0));
-        let row = ["Reset", "Wheels", "Settings"].map(|b| bounds(&button(&window, b)));
-        assert!(row[0].right < row[1].left && row[0].top == row[1].top);
-        assert!(row[1].right <= 680.0 - 36.0 && row[1].bottom < row[2].top);
-        push(&window, "Wheels");
+        window.invoke_show_wheels();
         for name in &long_names() {
             save_as(&window, name);
         }
@@ -4112,7 +4378,8 @@ mod tests {
         }
         assert!(window.invoke_add_item("New".into()));
         settle();
-        let (top, bottom) = (window.get_list_top(), window.get_undo_top());
+        let save = bounds(&button(&window, "Save this wheel as"));
+        assert!(save.bottom <= window.get_page_bottom() && save.right <= 680.0 - 20.0);
         for start in ["Load wheel 9", "Delete wheel 9"] {
             let focused = || {
                 let inner = WindowInner::from_pub(window.window());
@@ -4124,33 +4391,33 @@ mod tests {
                 })
             };
             tab_to(&window, focused);
+            let place = bounds(&button(&window, start));
+            assert!(place.top > 100.0 && place.bottom <= save.top, "{place:?}");
             press(&window, Key::Return);
-            settle();
-            // The question is in view.
-            for answer in [
-                "Cancel",
-                if start.starts_with("L") {
-                    "Replace it"
-                } else {
-                    "Delete it"
-                },
-            ] {
-                let place = bounds(&button(&window, answer));
-                assert!(
-                    place.top >= top && place.bottom <= bottom,
-                    "{answer} {place:?}"
-                );
-                assert!(
-                    place.left > 340.0 && place.right <= 680.0 - 36.0,
-                    "{place:?}"
-                );
-            }
+            assert!(!dialog(&window).is_empty());
             push(&window, "Cancel");
         }
         for text in visible_texts(&window) {
             assert!(bounds(&text).right <= 680.0 - 20.0, "{}", text_of(&text));
         }
         assert_space_spins(&window, &app);
+    }
+
+    #[test]
+    fn long_wheel_names_leave_room_for_the_page() {
+        let dir = tempdir().unwrap();
+        let (window, _app) = open_with(dir.path());
+        resize(&window, (680.0, 520.0));
+        for name in &long_names() {
+            save_as(&window, name);
+            assert!(window.invoke_add_item("New".into()));
+            settle();
+            let room = window.get_list_bottom() - window.get_list_top();
+            assert!(room > 100.0, "{name} {room}");
+            assert!(window.get_page_bottom() <= 520.0);
+            let save = bounds(&button(&window, "Save wheel"));
+            assert!(save.right <= 680.0 - 20.0, "{save:?}");
+        }
     }
 
     #[test]
@@ -4164,7 +4431,7 @@ mod tests {
         }
         let last = || {
             let name = saved_wheels(&window).pop().unwrap().0;
-            (bounds(&button(&window, &format!("Load {name}"))), name)
+            (bounds(&button(&window, &format!("Delete {name}"))), name)
         };
         // Scrolls to the end.
         let focused = || {
@@ -4174,14 +4441,129 @@ mod tests {
         };
         tab_to(&window, focused);
         let bottom = last().0.bottom;
-        assert!(bottom <= window.get_undo_top());
+        assert!(bottom <= window.get_page_bottom());
         for _ in 0..5 {
             push(&window, &format!("Delete {}", last().1));
-            push(&window, "Delete it");
+            push(&window, "Delete");
             settle();
             let now = last().0.bottom;
             assert!((now - bottom).abs() < 60.0, "{now} {bottom}");
         }
+    }
+
+    #[test]
+    fn pages_change_by_key_and_keep_the_shortcuts_working() {
+        let (window, app) = open();
+        for (key, page, text) in [
+            ("2", 1, "No saved wheels"),
+            ("3", 2, "Duration"),
+            ("3", 2, "Duration"),
+            ("1", 0, "Bring back won"),
+        ] {
+            press_with(&window, &[Key::Control], key);
+            assert_eq!((window.get_page(), count_text(&window, text)), (page, 1));
+        }
+        // The focus does not stay on a hidden page.
+        tab_to(&window, || window.get_name_focused());
+        press_with(&window, &[Key::Control], "2");
+        assert!(!window.get_name_focused());
+        assert_space_spins(&window, &app);
+    }
+
+    #[test]
+    fn menu_checks_show_the_settings() {
+        let (window, app) = open();
+        let checked = |menu: ModelRc<MenuChoice>| {
+            let each = menu.iter().enumerate();
+            each.filter(|(_, c)| c.checked)
+                .map(|c| c.0)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(window.get_after_win_menu().row_count(), AFTER_WIN.len());
+        assert_eq!(window.get_effect_menu().row_count(), EFFECTS.len());
+        for index in [2, 1, 0] {
+            window.invoke_choose_after_win(index);
+            assert_eq!(checked(window.get_after_win_menu()), [index as usize]);
+            assert_eq!(window.get_after_win(), index);
+            window.invoke_choose_effect(index);
+            assert_eq!(checked(window.get_effect_menu()), [index as usize]);
+            assert_eq!(window.get_win_effect(), index);
+        }
+        window.invoke_after_win_selected(1);
+        assert_eq!(checked(window.get_after_win_menu()), [1]);
+        // Slint unchecks the entry before its handler runs.
+        let menu = app.after_win_menu.clone();
+        let entry = menu.row_data(1).unwrap();
+        menu.set_row_data(
+            1,
+            MenuChoice {
+                checked: false,
+                ..entry
+            },
+        );
+        window.invoke_choose_after_win(1);
+        assert!(checked(window.get_after_win_menu()).is_empty());
+        wait(60);
+        assert_eq!(checked(window.get_after_win_menu()), [1]);
+    }
+
+    #[test]
+    fn the_menu_opens_saved_wheels() {
+        let dir = tempdir().unwrap();
+        let (window, app) = open_with(dir.path());
+        save_as(&window, "R&D");
+        save_as(&window, &"x".repeat(60));
+        let titles: Vec<String> = window
+            .get_saved_wheels()
+            .iter()
+            .map(|w| w.title.into())
+            .collect();
+        assert_eq!(titles, ["R&&D".to_string(), "x".repeat(40) + "…"]);
+        let checked = || {
+            let each = window.get_saved_wheels();
+            each.iter().map(|w| w.checked).collect::<Vec<_>>()
+        };
+        assert_eq!(checked(), [false, true]);
+        let choose = |row: usize| {
+            let mut wheel = app.wheel_rows.row_data(row).unwrap();
+            wheel.checked = !wheel.checked;
+            app.wheel_rows.set_row_data(row, wheel.clone());
+            window.invoke_open_from_menu(wheel.name);
+            wait(60);
+            settle();
+        };
+        choose(1);
+        assert_eq!(checked(), [false, true]);
+        assert!(window.invoke_add_item("New".into()));
+        choose(0);
+        assert_eq!(checked(), [false, true]);
+        push(&window, "Don't save");
+        assert_eq!(checked(), [true, false]);
+        assert_eq!(window.get_wheel_name(), "R&D");
+        assert_eq!(item_names(&app), SAMPLES);
+    }
+
+    #[test]
+    fn use_defaults_only_shows_when_it_does_something() {
+        let (window, app) = open();
+        resize(&window, (960.0, 1000.0));
+        window.invoke_toggle_item(1);
+        show_open_row();
+        let shown = || count_text(&window, "Use defaults");
+        assert_eq!(shown(), 0);
+        let place = || {
+            let texts = visible_texts(&window);
+            bounds(texts.iter().find(|i| text_of(i) == "Text size").unwrap()).top
+        };
+        let before = place();
+        let id = app.wheel.borrow().item_id(1);
+        app.style(id, Style::Color(PALETTE[7]));
+        settle();
+        assert_eq!((shown(), place()), (1, before));
+        push(&window, "Use defaults");
+        assert_eq!(shown(), 0);
+        assert_eq!(window.get_open_row(), 1);
+        assert_space_spins(&window, &app);
     }
 
     #[test]
@@ -4193,9 +4575,17 @@ mod tests {
             let (window, app) = open_file(folder.map(Into::into));
             app.settle_files();
             window.invoke_show_wheels();
-            window.set_wheel_name("a".into());
             settle();
-            assert!(!is_enabled(&button(&window, "Save wheel")));
+            assert!(!is_enabled(&button(&window, "Save this wheel as")));
+            assert!(!button(&window, "Save wheel").is_visible());
+            for modifiers in [&[Key::Control][..], &[Key::Control, Key::Shift]] {
+                press_with(&window, modifiers, "s");
+                assert!(dialog(&window).is_empty());
+            }
+            // There is still a way to go on.
+            press_with(&window, &[Key::Control], "n");
+            assert!(!is_enabled(&button(&window, "Save")));
+            push(&window, "Cancel");
             window.invoke_close_message();
             app.close().unwrap();
         }
