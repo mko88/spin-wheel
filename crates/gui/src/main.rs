@@ -453,6 +453,7 @@ impl App {
         window.set_wheel_name(wheel.saved_as().unwrap_or_default().into());
         window.set_wheel_is_saved(up_to_date);
         window.set_can_discard(wheels.can_discard(wheel));
+        window.set_can_restore(wheels.can_restore(wheel));
         show_choice(&self.after_win_menu, &AFTER_WIN, wheel.after_win());
         show_choice(&self.effect_menu, &EFFECTS, wheel.win_look().effect);
     }
@@ -666,17 +667,17 @@ fn menu_title(action: &str, change: Option<Change>) -> SharedString {
 fn saved_wheel_view(saved: &SavedWheel, open: bool, up_to_date: bool) -> SavedWheelView {
     let count = saved.items().len();
     let items = if count == 1 { "item" } else { "items" };
-    let state = if open && !up_to_date {
-        ", changed on the wheel"
-    } else {
-        ""
+    let state = match open {
+        true if up_to_date => ", on the wheel",
+        true => ", on the wheel with changes",
+        false => "",
     };
     SavedWheelView {
         name: saved.name().into(),
         details: slint::format!("{count} {items}{state}"),
         title: menu_text(saved.name()).into(),
         checked: open,
-        on_wheel: open && up_to_date,
+        on_wheel: open,
     }
 }
 
@@ -4098,8 +4099,8 @@ mod tests {
         assert_eq!(count_text(&window, "No saved wheels yet"), 0);
         assert_eq!(shown(&window), ("Lunch".into(), [1, 0]));
         let row = |details: &str| [("Lunch".to_string(), details.to_string())];
-        assert_eq!(saved_wheels(&window), row("8 items"));
-        assert_eq!(count_text(&window, "On the wheel"), 1);
+        assert_eq!(saved_wheels(&window), row("8 items, on the wheel"));
+        assert!(!is_enabled(&button(&window, "Reset Lunch")));
         // Above the tabs and in the list.
         assert_eq!(count_text(&window, "Lunch"), 2);
 
@@ -4116,10 +4117,9 @@ mod tests {
         settle();
         assert_eq!((item_names(&app).len(), window.get_won_count()), (5, 3));
         assert_eq!(shown(&window), ("Lunch".into(), [1, 0]));
-        assert_eq!(count_text(&window, "On the wheel"), 1);
+        assert_eq!(saved_wheels(&window), row("8 items, on the wheel"));
         // Nothing is lost, so there is no question.
-        window.invoke_start_load("Lunch".into());
-        settle();
+        push(&window, "Reset Lunch");
         assert!(dialog(&window).is_empty());
         assert_eq!(item_names(&app), SAMPLES);
         assert!(!window.get_can_undo() && !window.get_can_reset());
@@ -4140,16 +4140,22 @@ mod tests {
         assert!(!is_enabled(&button(&window, "Save")));
         press(&window, "Lunch");
         push(&window, "Save");
-        assert_eq!(saved_wheels(&window), [("Lunch".into(), "8 items".into())]);
+        assert_eq!(
+            saved_wheels(&window),
+            [("Lunch".into(), "8 items, on the wheel".into())]
+        );
         assert!(!button(&window, "Save wheel").is_visible());
 
         assert!(window.invoke_add_item("New".into()));
         settle();
-        let changed = "8 items, changed on the wheel";
+        let changed = "8 items, on the wheel with changes";
         assert_eq!(saved_wheels(&window), [("Lunch".into(), changed.into())]);
         push(&window, "Save wheel");
         assert!(dialog(&window).is_empty());
-        assert_eq!(saved_wheels(&window), [("Lunch".into(), "9 items".into())]);
+        assert_eq!(
+            saved_wheels(&window),
+            [("Lunch".into(), "9 items, on the wheel".into())]
+        );
         assert!(!button(&window, "Save wheel").is_visible());
 
         // By key, also after a restart and while typing.
@@ -4160,7 +4166,10 @@ mod tests {
         tab_to(&window, || window.get_name_focused());
         press_with(&window, &[Key::Control], "s");
         assert!(dialog(&window).is_empty() && window.get_wheel_is_saved());
-        assert_eq!(saved_wheels(&window), [("Lunch".into(), "10 items".into())]);
+        assert_eq!(
+            saved_wheels(&window),
+            [("Lunch".into(), "10 items, on the wheel".into())]
+        );
         press_with(&window, &[Key::Control, Key::Shift], "S");
         assert!(dialog(&window).contains("It will be replaced"));
         press(&window, "Dinner");
@@ -4169,6 +4178,43 @@ mod tests {
         assert_eq!(window.get_wheel_name(), "Dinner");
         assert_eq!(saved_wheels(&window).len(), 2);
         assert_space_spins(&window, &app);
+    }
+
+    #[test]
+    fn a_changed_wheel_goes_back_to_the_saved_one() {
+        let dir = tempdir().unwrap();
+        let (window, app) = open_with(dir.path());
+        window.invoke_after_win_selected(1);
+        window.invoke_show_wheels();
+        save_as(&window, "Lunch");
+        window.invoke_after_win_selected(2);
+        window.invoke_remove_item(0);
+        assert!(window.invoke_add_item("New".into()));
+        settle();
+        for by_key in [false, true] {
+            push(&window, "Reset Lunch");
+            assert!(dialog(&window).contains("Reset Lunch?"));
+            if by_key {
+                press(&window, Key::Escape);
+            } else {
+                push(&window, "Cancel");
+            }
+            assert!(dialog(&window).is_empty());
+            assert_eq!(item_names(&app).last().unwrap(), "New");
+        }
+        push(&window, "Reset Lunch");
+        push(&window, "Reset");
+        assert!(dialog(&window).is_empty());
+        assert_eq!(item_names(&app), SAMPLES);
+        assert_eq!(window.get_after_win(), 1);
+        assert!(window.get_wheel_is_saved() && !window.get_can_undo());
+        assert!(!is_enabled(&button(&window, "Reset Lunch")));
+        // The menu does the same, also with nothing to do.
+        window.invoke_start_restore();
+        settle();
+        assert!(dialog(&window).is_empty());
+        assert_space_spins(&window, &app);
+        assert!(!window.get_can_restore());
     }
 
     #[test]
@@ -4234,18 +4280,23 @@ mod tests {
         settle();
 
         let question = || dialog(&window).contains("Save the changes to Lunch first?");
-        push(&window, "Load Lunch");
+        // From the menu, as the list has no such button for the open one.
+        let load = || {
+            window.invoke_start_load("Lunch".into());
+            settle();
+        };
+        load();
         assert_eq!((question(), item_names(&app).len()), (true, 9));
         push(&window, "Cancel");
         assert_eq!((question(), item_names(&app).len()), (false, 9));
-        push(&window, "Load Lunch");
+        load();
         press(&window, Key::Escape);
         assert_eq!((question(), item_names(&app).len()), (false, 9));
-        push(&window, "Load Lunch");
+        load();
         push(&window, "Don't save");
         assert!(!question());
         assert_eq!(item_names(&app), SAMPLES);
-        assert_eq!(saved_wheels(&window)[0].1, "8 items");
+        assert_eq!(saved_wheels(&window)[0].1, "8 items, on the wheel");
         assert!(window.get_wheel_is_saved());
         // The settings page shows what was loaded.
         assert_eq!((window.get_after_win(), window.get_closing()), (1, 1));
@@ -4301,7 +4352,7 @@ mod tests {
         press(&window, " lunch");
         assert!(dialog(&window).contains("It will be replaced"));
         push(&window, "Replace");
-        let expected = [("Dinner", "8 items"), ("lunch", "9 items")];
+        let expected = [("Dinner", "8 items"), ("lunch", "9 items, on the wheel")];
         assert_eq!(
             saved_wheels(&window),
             expected.map(|(n, d)| (n.to_string(), d.to_string()))

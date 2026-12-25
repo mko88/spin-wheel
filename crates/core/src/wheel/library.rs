@@ -94,6 +94,13 @@ impl SavedWheels {
         saved.is_some_and(|saved| saved.is_like(&wheel.fresh()))
     }
 
+    /// Whether loading the saved wheel that `wheel` is a copy of would change it.
+    pub fn can_restore(&self, wheel: &SpinWheel) -> bool {
+        let saved = wheel.saved_as().and_then(|name| self.find(name));
+        let changed = wheel.won_count() > 0 || !self.is_up_to_date(wheel);
+        saved.is_some() && wheel.can_edit() && changed
+    }
+
     /// Whether nothing is lost when `wheel` goes: it is empty or like a saved
     /// one.
     pub fn can_discard(&self, wheel: &SpinWheel) -> bool {
@@ -502,6 +509,32 @@ mod tests {
         assert!(wheels.delete("my wheel"));
         assert_eq!(w.saved_as(), Some("my wheel"));
         assert!(!wheels.is_up_to_date(&w) && !wheels.can_discard(&w));
+    }
+
+    #[test]
+    fn a_wheel_can_be_put_back_as_saved() {
+        let mut wheels = SavedWheels::default();
+        let mut w = styled();
+        assert!(!wheels.can_restore(&w));
+        assert!(w.save_as(&mut wheels, "x"));
+        assert!(!wheels.can_restore(&w));
+        // After a win.
+        let now = win(&mut w, T0, 1);
+        assert!(wheels.is_up_to_date(&w) && wheels.can_restore(&w));
+        assert!(w.load(wheels.find("x").unwrap()));
+        assert!(!wheels.can_restore(&w));
+        // After a change.
+        w.add_item("e").unwrap();
+        assert!(wheels.can_restore(&w));
+        let end = now + w.start_spin(now, 1).unwrap();
+        assert!(!wheels.can_restore(&w));
+        assert!(w.update(end));
+        assert!(w.load(wheels.find("x").unwrap()));
+        assert!(!wheels.can_restore(&w));
+        // Nothing to go back to.
+        w.add_item("e").unwrap();
+        assert!(wheels.delete("x"));
+        assert!(!wheels.can_restore(&w));
     }
 
     #[test]

@@ -82,8 +82,10 @@ the app shows an error message and closes.
     items. Spinning and changing it leaves the saved one as it is until you save.
     **File → Open saved wheel** does the same.
   - **On the wheel** marks the saved wheel that you have now. Items removed after
-    a win do not count as a change. After a change, **Load** goes back to the
-    saved one.
+    a win do not count as a change.
+  - **Reset**, in place of **Load** on that wheel, puts it back exactly as it was
+    saved: with all its items and settings. The app asks first if changes would
+    be lost. **File → Reset to saved wheel** does the same.
   - **×** deletes a saved wheel, after asking.
   - **File → New wheel** starts an empty wheel with the same **Settings**.
   - Before another wheel takes the place of one that is not saved, the app asks.

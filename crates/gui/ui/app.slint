@@ -31,7 +31,7 @@ struct SavedWheelView {
     // For the menu.
     title: string,
     checked: bool,
-    // Loading it would change nothing.
+    // The current wheel is a copy of it.
     on-wheel: bool,
 }
 
@@ -264,6 +264,34 @@ component DeleteDialog inherits Dialog {
             clicked => {
                 root.close();
                 root.delete();
+            }
+        }
+        Button {
+            text: "Cancel";
+            clicked => {
+                root.close();
+            }
+        }
+    }
+}
+
+component RestoreDialog inherits Dialog {
+    in property <string> name;
+    callback restore();
+    heading: "Reset " + root.name + "?";
+    Text {
+        text: "All changes since it was saved are lost. Undo does not bring them back.";
+        color: Palette.foreground;
+        wrap: word-wrap;
+    }
+    HorizontalBox {
+        padding: 0px;
+        alignment: end;
+        Button {
+            text: "Reset";
+            clicked => {
+                root.close();
+                root.restore();
             }
         }
         Button {
@@ -936,10 +964,12 @@ component ItemRow {
 component SavedWheelRow {
     in property <SavedWheelView> wheel;
     in property <bool> can-load;
+    in property <bool> can-restore;
     in property <bool> can-delete;
     // Of any control in the row.
     out property <bool> has-focus: load-button.has-focus || delete-button.has-focus;
     callback load();
+    callback restore();
     callback delete();
 
     height: content.preferred-height;
@@ -965,23 +995,18 @@ component SavedWheelRow {
                 wrap: word-wrap;
             }
         }
-        if root.wheel.on-wheel: Text {
-            text: "On the wheel";
-            color: Palette.foreground;
-            opacity: 0.7;
-            font-size: 13px;
-            vertical-alignment: center;
-        }
         VerticalLayout {
             alignment: start;
             load-button := Button {
-                text: "Load";
-                visible: !root.wheel.on-wheel;
-                width: root.wheel.on-wheel ? 0px : self.preferred-width;
-                enabled: root.can-load && !root.wheel.on-wheel;
-                accessible-label: "Load " + root.wheel.name;
+                text: root.wheel.on-wheel ? "Reset" : "Load";
+                enabled: root.wheel.on-wheel ? root.can-restore : root.can-load;
+                accessible-label: self.text + " " + root.wheel.name;
                 clicked => {
-                    root.load();
+                    if root.wheel.on-wheel {
+                        root.restore();
+                    } else {
+                        root.load();
+                    }
                 }
             }
         }
@@ -1081,6 +1106,8 @@ export component AppWindow inherits Window {
     in property <bool> wheel-is-saved;
     // Nothing is lost when the current wheel goes.
     in property <bool> can-discard;
+    // The current wheel differs from the saved one it is a copy of.
+    in property <bool> can-restore;
     // Number of items removed after a win.
     in property <int> won-count;
     in property <[MenuChoice]> after-win-menu;
@@ -1379,6 +1406,17 @@ export component AppWindow inherits Window {
         root.go-on-or-ask();
     }
 
+    // Only asks if there is more to lose than the items won.
+    public function start-restore() {
+        root.focus-main();
+        root.pending = WheelAction.none;
+        if root.can-restore && root.wheel-is-saved {
+            root.load-wheel(root.wheel-name);
+        } else if root.can-restore {
+            restore-dialog.show();
+        }
+    }
+
     public function start-delete(name: string) {
         root.focus-main();
         root.asked-wheel = name;
@@ -1493,6 +1531,13 @@ export component AppWindow inherits Window {
                 enabled: root.can-save-wheels;
                 activated => {
                     root.start-save-as();
+                }
+            }
+            MenuItem {
+                title: "Reset to saved wheel";
+                enabled: root.can-restore;
+                activated => {
+                    root.start-restore();
                 }
             }
             MenuSeparator { }
@@ -1652,6 +1697,15 @@ export component AppWindow inherits Window {
         }
         discard => {
             root.go-on();
+        }
+    }
+
+    restore-dialog := RestoreDialog {
+        x: (root.width - self.width) / 2;
+        y: 40px;
+        name: root.wheel-name;
+        restore => {
+            root.load-wheel(root.wheel-name);
         }
     }
 
@@ -2107,12 +2161,16 @@ export component AppWindow inherits Window {
                                     for saved in root.saved-wheels: SavedWheelRow {
                                         wheel: saved;
                                         can-load: root.can-edit;
+                                        can-restore: root.can-restore;
                                         can-delete: root.can-save-wheels;
                                         changed has-focus => {
                                             wheels-page.note(self.has-focus, self.absolute-position.y, self.height);
                                         }
                                         load => {
                                             root.start-load(saved.name);
+                                        }
+                                        restore => {
+                                            root.start-restore();
                                         }
                                         delete => {
                                             root.start-delete(saved.name);
