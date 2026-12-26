@@ -291,19 +291,28 @@ impl App {
         }
     }
 
-    /// Saves what is not saved yet and stops saving.
-    fn close(&self) -> Result<(), SaveError> {
+    /// Saves what is not saved yet and stops saving. The error is about each file
+    /// that could not be saved.
+    fn close(&self) -> Result<(), String> {
         if let Some(window) = self.window.upgrade() {
             window.invoke_commit_text();
         }
         self.save();
         self.save_wheels();
         let (saver, wheels) = (self.saver.take(), self.wheels_saver.take());
-        let result = saver.and_then(Saver::finish).unwrap_or(Ok(()));
-        let stopped = self.wheels_stopped.take().map(Err);
-        let wheels = wheels.and_then(Saver::finish).or(stopped);
-        let wheels = wheels.unwrap_or(Ok(()));
-        result.and(wheels.map_err(|e| std::io::Error::other(wheels_error(&e)).into()))
+        let wheel = saver.and_then(Saver::finish).and_then(Result::err);
+        let wheels = wheels.and_then(Saver::finish).and_then(Result::err);
+        let wheels = wheels.or(self.wheels_stopped.take());
+        let errors = [
+            wheel.map(|e| e.to_string()),
+            wheels.map(|e| wheels_error(&e)),
+        ];
+        let errors: Vec<String> = errors.into_iter().flatten().collect();
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(join_notices(&errors))
+        }
     }
 
     fn refresh(self: &Rc<Self>) {
@@ -4060,7 +4069,8 @@ mod tests {
             std::fs::write(dir.path().join("wheel.json"), &other).unwrap();
             assert!(window.invoke_add_item("one".into()));
             if closing {
-                assert!(matches!(app.close(), Err(SaveError::Appeared(_))));
+                let error = app.close().unwrap_err();
+                assert!(error.starts_with("A saved wheel that could not be found"));
             } else {
                 window.set_notice("before".into());
                 wait_for_save(&app, || window.get_notice() != "before");
@@ -4719,6 +4729,19 @@ mod tests {
     }
 
     #[test]
+    fn both_files_are_reported_on_closing() {
+        let dir = tempdir().unwrap();
+        let folder = dir.path().join("data");
+        let (window, app) = open_with(&folder);
+        std::fs::write(&folder, "in the way").unwrap();
+        save_as(&window, &app, "a");
+        let error = app.close().unwrap_err();
+        let (wheel, list) = error.split_once("\n\n").unwrap();
+        assert!(!wheel.is_empty() && !wheel.contains("list of wheels"));
+        assert!(list.starts_with("Your list of wheels could not be saved"));
+    }
+
+    #[test]
     fn a_list_that_appears_later_is_kept() {
         let mut other = SavedWheels::default();
         assert!(other.save("other", &SpinWheel::with_names(["x"])));
@@ -4730,7 +4753,7 @@ mod tests {
             window.invoke_show_wheels();
             if closing {
                 window.invoke_save_wheel("mine".into());
-                let error = app.close().unwrap_err().to_string();
+                let error = app.close().unwrap_err();
                 assert!(error.contains("list of saved wheels"), "{error}");
             } else {
                 save_as(&window, &app, "mine");
@@ -4739,7 +4762,7 @@ mod tests {
                 assert!(window.get_save_error().is_empty() && !window.get_can_save_wheels());
                 // The notice may have been missed.
                 window.invoke_close_message();
-                let error = app.close().unwrap_err().to_string();
+                let error = app.close().unwrap_err();
                 assert!(error.contains("list of saved wheels"), "{error}");
             }
             assert_eq!(wheels_file(dir.path()).unwrap(), other);
@@ -4766,6 +4789,11 @@ mod tests {
         push(&b, "Cancel");
         assert_eq!(item_names(&second), SAMPLES);
         assert!(wheels_file(dir.path()).unwrap().contains("from A"));
+        // The first one also wrote its wheel.
+        first.close().unwrap();
+        let error = second.close().unwrap_err();
+        assert!(error.contains("wheel.json"), "{error}");
+        assert!(error.contains("saved-wheels.json"), "{error}");
     }
 
     #[test]
