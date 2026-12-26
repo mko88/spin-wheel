@@ -5298,6 +5298,40 @@ mod tests {
     }
 
     #[test]
+    fn typing_goes_on_when_a_wheel_loads_after_a_save() {
+        let dir = tempdir().unwrap();
+        let (window, app) = open_with(dir.path());
+        save_as(&window, &app, "Lunch");
+        save_as(&window, &app, "Dinner");
+        let load_after_save = |name: &str| {
+            assert!(window.invoke_add_item("New".into()));
+            press_with(&window, &[Key::Control], "s");
+            window.invoke_start_load(name.into());
+            settle();
+        };
+        load_after_save("Lunch");
+        tab_to(&window, || window.get_name_focused());
+        press(&window, "a");
+        wait_for_list(&app);
+        assert_eq!(window.get_wheel_name(), "Lunch");
+        assert!(window.get_name_focused());
+        press(&window, "b");
+        press(&window, Key::Return);
+        assert_eq!(item_names(&app).last().unwrap(), "ab");
+
+        // The text of an item is a change, so it asks first.
+        load_after_save("Dinner");
+        window.invoke_start_edit(1);
+        settle();
+        press(&window, "x");
+        wait_for_list(&app);
+        assert!(dialog(&window).contains("Save the changes to Lunch"));
+        assert_eq!(item_names(&app)[1], "x");
+        push(&window, "Cancel");
+        assert_space_spins(&window, &app);
+    }
+
+    #[test]
     fn menu_keys_work_after_a_dialog_opened_from_another() {
         type Step = fn(&AppWindow);
         let dialogs: [(&str, Step); 2] = [

@@ -1532,7 +1532,9 @@ export component AppWindow inherits Window {
     // Saving the list of wheels worked or failed.
     public function list-save-ended() {
         if root.waiting {
-            root.focus-main();
+            if !root.name-focused {
+                root.focus-main();
+            }
             if root.can-edit {
                 root.go-on-or-ask();
             } else {
