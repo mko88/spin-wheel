@@ -141,7 +141,7 @@ the app shows an error message and closes.
 | F2 | Change the text of the item whose row has the focus |
 | F11 | Enter or leave fullscreen |
 | Ctrl+N | Start a new wheel |
-| Ctrl+S | Save the wheel |
+| Ctrl+S | Save the wheel; when asked about unsaved changes, save and go on |
 | Ctrl+Shift+S | Save the wheel under another name |
 | Ctrl+1, Ctrl+2, Ctrl+3 | Show the items, wheels or settings |
 | Esc | Cancel a text change or a question; close the winner and effect; otherwise leave fullscreen |

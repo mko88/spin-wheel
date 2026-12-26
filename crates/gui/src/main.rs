@@ -4397,6 +4397,89 @@ mod tests {
     }
 
     #[test]
+    fn save_by_key_answers_the_question_and_goes_on() {
+        let dir = tempdir().unwrap();
+        let (window, app) = open_with(dir.path());
+        save_as(&window, &app, "Lunch");
+        save_as(&window, &app, "Dinner");
+        assert!(window.invoke_add_item("New".into()));
+        window.invoke_start_load("Lunch".into());
+        settle();
+        assert!(dialog(&window).contains("Save the changes to Dinner first?"));
+        press_with(&window, &[Key::Control], "s");
+        assert!(dialog(&window).is_empty());
+        wait_for_list(&app);
+        assert_eq!(window.get_wheel_name(), "Lunch");
+        assert_eq!(saved_wheels(&window)[0].1, "9 items");
+
+        // Without a name, it asks for one first.
+        press_with(&window, &[Key::Control], "n");
+        assert!(window.invoke_add_item("a".into()));
+        window.invoke_start_load("Lunch".into());
+        settle();
+        press_with(&window, &[Key::Control], "s");
+        assert!(dialog(&window).contains("Save wheel as"));
+        press(&window, "One");
+        press(&window, Key::Return);
+        wait_for_list(&app);
+        assert_eq!(window.get_wheel_name(), "Lunch");
+        assert_eq!(saved_wheels(&window).len(), 3);
+        assert_space_spins(&window, &app);
+    }
+
+    #[test]
+    fn menu_keys_do_nothing_behind_a_dialog() {
+        let dir = tempdir().unwrap();
+        let (window, app) = open_with(dir.path());
+        save_as(&window, &app, "Lunch");
+        assert!(window.invoke_add_item("New".into()));
+        settle();
+        let list = wheels_file(dir.path());
+        let dialogs: [(&str, &dyn Fn()); 6] = [
+            ("Save the changes to Lunch", &|| {
+                window.invoke_start_load("Lunch".into());
+            }),
+            ("Save wheel as", &|| window.invoke_start_save_as()),
+            ("Reset Lunch?", &|| window.invoke_start_restore()),
+            ("Delete Lunch?", &|| {
+                window.invoke_start_delete("Lunch".into());
+            }),
+            ("Version", &|| window.invoke_show_about()),
+            ("Keyboard shortcuts", &|| window.invoke_show_shortcuts()),
+        ];
+        for (title, show) in dialogs {
+            show();
+            settle();
+            assert!(dialog(&window).contains(title), "{title}");
+            let before = dialog(&window);
+            let ctrl = &[Key::Control][..];
+            let mut keys = vec![(ctrl, "n"), (ctrl, "2"), (ctrl, "3")];
+            keys.push((&[Key::Control, Key::Shift], "S"));
+            // Answers the first one.
+            if !title.starts_with("Save the changes") {
+                keys.push((ctrl, "s"));
+            }
+            for (modifiers, key) in keys {
+                press_with(&window, modifiers, key);
+                assert_eq!(dialog(&window), before, "{title} {key}");
+                let popups = WindowInner::from_pub(window.window()).active_popups().len();
+                assert_eq!((popups, window.get_page()), (1, 0), "{title} {key}");
+            }
+            assert_eq!(item_names(&app).len(), 9);
+            press(&window, Key::Escape);
+            assert!(dialog(&window).is_empty(), "{title}");
+        }
+        assert_eq!(wheels_file(dir.path()), list);
+        // They work again.
+        press_with(&window, &[Key::Control], "2");
+        assert_eq!(window.get_page(), 1);
+        press_with(&window, &[Key::Control], "s");
+        wait_for_list(&app);
+        assert!(window.get_wheel_is_saved());
+        assert_space_spins(&window, &app);
+    }
+
+    #[test]
     fn a_taken_name_replaces_the_saved_wheel() {
         let dir = tempdir().unwrap();
         let (window, app) = open_with(dir.path());

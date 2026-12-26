@@ -74,7 +74,8 @@ The UI must be replaceable without rewriting logic.
   building and fonts live there; slice angles come from core.
 - The menu takes its shortcuts before any widget. Keys that mean something in a
   text box (Ctrl+Z, Ctrl+Y, Space) stay in the window's `FocusScope`; the menu
-  only names them after a tab.
+  only names them after a tab. While a dialog is open, all entries are disabled
+  but Quit, and Save in the question about unsaved changes.
 - Choosing a checked menu entry unchecks it before its handler runs. The check is
   set again after `MENU_DELAY`, when the native menu has seen the change.
 - In a `PopupWindow`, no button that calls `close` may be in an `if` or `for`:
