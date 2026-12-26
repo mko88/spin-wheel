@@ -39,9 +39,9 @@ pub struct Loaded {
 }
 
 impl SpinWheel {
-    /// The items, settings, removals and the name of the saved wheel as JSON. A pending removal counts as
-    /// done, an open question as "keep". Changed names, redo, the result and the
-    /// rotation are left out of the history. Equal text means that there is nothing new to save.
+    /// All that is saved, as JSON. A pending removal counts as done, an open
+    /// question as "keep". Changed names, redo, the result and the rotation are
+    /// left out. Equal text means that there is nothing new to save.
     pub fn to_json(&self) -> String {
         let mut saved = self.to_value();
         saved["version"] = VERSION.into();
