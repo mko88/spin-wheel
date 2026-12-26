@@ -210,11 +210,12 @@ component SaveAsDialog inherits Dialog {
 component UnsavedDialog inherits Dialog {
     in property <string> name;
     in property <bool> can-save;
+    in property <bool> save-failed;
     callback save();
     callback discard();
     heading: root.name == "" ? "Save this wheel first?" : "Save the changes to " + root.name + " first?";
     Text {
-        text: root.name == "" ? "Otherwise it is lost. Undo does not bring it back." : "Otherwise they are lost. Undo does not bring them back.";
+        text: (root.save-failed ? "The list of wheels could not be saved; the message over the wheel says why. " : "") + (root.name == "" ? "Otherwise it is lost. Undo does not bring it back." : "Otherwise they are lost. Undo does not bring them back.");
         color: Palette.foreground;
         wrap: word-wrap;
     }
@@ -1102,10 +1103,13 @@ export component AppWindow inherits Window {
     in property <bool> can-save-wheels;
     // The saved wheel that the current one is a copy of, empty for none.
     in property <string> wheel-name;
-    // It has all changes.
+    // It has all changes and is on disk.
     in property <bool> wheel-is-saved;
     // Nothing is lost when the current wheel goes.
     in property <bool> can-discard;
+    // It will be so when the list of wheels, now being saved, is on disk.
+    in property <bool> wheel-is-being-saved;
+    in property <bool> list-save-failed;
     // The current wheel differs from the saved one it is a copy of.
     in property <bool> can-restore;
     // Number of items removed after a win.
@@ -1189,6 +1193,8 @@ export component AppWindow inherits Window {
     private property <bool> settings-checked;
     private property <WheelAction> pending;
     private property <string> pending-wheel;
+    // `pending` goes on when the list of wheels is on disk.
+    private property <bool> waiting;
     private property <string> asked-wheel;
     // -1 for none.
     in-out property <int> focused-row: -1;
@@ -1382,13 +1388,13 @@ export component AppWindow inherits Window {
     // Under the name it has, or asks for one.
     public function start-save() {
         root.focus-main();
-        root.pending = WheelAction.none;
+        root.drop-pending();
         root.save-or-ask();
     }
 
     public function start-save-as() {
         root.focus-main();
-        root.pending = WheelAction.none;
+        root.drop-pending();
         save-as.show();
     }
 
@@ -1409,7 +1415,7 @@ export component AppWindow inherits Window {
     // Only asks if there is more to lose than the items won.
     public function start-restore() {
         root.focus-main();
-        root.pending = WheelAction.none;
+        root.drop-pending();
         if root.can-restore && root.wheel-is-saved {
             root.load-wheel(root.wheel-name);
         } else if root.can-restore {
@@ -1419,6 +1425,7 @@ export component AppWindow inherits Window {
 
     public function start-delete(name: string) {
         root.focus-main();
+        root.drop-pending();
         root.asked-wheel = name;
         delete-dialog.show();
     }
@@ -1428,15 +1435,37 @@ export component AppWindow inherits Window {
             save-as.show();
         } else {
             root.save-wheel(root.wheel-name);
-            root.go-on();
+            root.go-on-or-ask();
         }
     }
 
+    function drop-pending() {
+        root.pending = WheelAction.none;
+        root.waiting = false;
+    }
+
     function go-on-or-ask() {
-        if root.can-discard {
-            root.go-on();
-        } else {
-            unsaved.show();
+        root.waiting = false;
+        if root.pending != WheelAction.none {
+            if root.can-discard {
+                root.go-on();
+            } else if root.wheel-is-being-saved {
+                root.waiting = true;
+            } else {
+                unsaved.show();
+            }
+        }
+    }
+
+    // Saving the list of wheels worked or failed.
+    public function list-save-ended() {
+        if root.waiting {
+            root.focus-main();
+            if root.can-edit {
+                root.go-on-or-ask();
+            } else {
+                root.drop-pending();
+            }
         }
     }
 
@@ -1683,7 +1712,7 @@ export component AppWindow inherits Window {
         }
         save(name) => {
             root.save-wheel(name);
-            root.go-on();
+            root.go-on-or-ask();
         }
     }
 
@@ -1692,6 +1721,7 @@ export component AppWindow inherits Window {
         y: 40px;
         name: root.wheel-name;
         can-save: root.can-save-wheels;
+        save-failed: root.list-save-failed;
         save => {
             root.save-or-ask();
         }

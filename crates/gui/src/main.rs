@@ -125,6 +125,8 @@ struct App {
     wheels_saver: RefCell<Option<Saver>>,
     wheels_stored: Cell<Option<Stored>>,
     wheels_error: RefCell<String>,
+    /// Why the list cannot be saved any more.
+    wheels_stopped: RefCell<Option<SaveError>>,
     window: slint::Weak<AppWindow>,
 }
 
@@ -188,7 +190,7 @@ impl App {
         self.save_timer.stop();
         self.limit_timer.stop();
         if let Some(saver) = &*self.saver.borrow() {
-            saver.save(self.text.borrow().clone());
+            saver.save(0, self.text.borrow().clone());
         }
     }
 
@@ -219,8 +221,16 @@ impl App {
 
     fn save_wheels(&self) {
         if let Some(saver) = &*self.wheels_saver.borrow() {
-            saver.save(self.wheels.borrow().to_json());
+            let wheels = self.wheels.borrow();
+            saver.save(wheels.change(), wheels.to_json());
         }
+    }
+
+    fn is_saving_wheels(&self) -> bool {
+        self.wheels_saver
+            .borrow()
+            .as_ref()
+            .is_some_and(Saver::is_busy)
     }
 
     /// Shows whether the last saves worked.
@@ -239,13 +249,13 @@ impl App {
             });
             self.show_save_error(&window, &self.save_error, error);
         }
-        let result = self.wheels_saver.borrow().as_ref().and_then(Saver::result);
-        if let Some(result) = result {
-            if let Err(e @ SaveError::Appeared(_)) = &result {
-                self.wheels_saver.take();
-                window.set_can_save_wheels(false);
-                add_notice(&window, wheels_error(e));
-            }
+        let outcome = self.wheels_saver.borrow().as_ref().map(|saver| {
+            let result = saver.result();
+            (result, saver.stored())
+        });
+        if let Some((Some(result), stored)) = outcome {
+            self.wheels.borrow_mut().mark_stored(stored);
+            window.set_list_save_failed(result.is_err());
             let error = failure(&result).map(|e| {
                 format!(
                     "Your list of wheels could not be saved ({e}). Saving or deleting a wheel, or \
@@ -253,6 +263,17 @@ impl App {
                 )
             });
             self.show_save_error(&window, &self.wheels_error, error);
+            if let Err(e @ SaveError::Appeared(_)) = result {
+                self.wheels_saver.take();
+                window.set_can_save_wheels(false);
+                add_notice(&window, wheels_error(&e));
+                self.wheels_stopped.replace(Some(e));
+            }
+            let wheel = self.wheel.borrow().clone();
+            self.show_wheels(&window, &wheel);
+            if !self.is_saving_wheels() {
+                window.invoke_list_save_ended();
+            }
         }
     }
 
@@ -279,7 +300,9 @@ impl App {
         self.save_wheels();
         let (saver, wheels) = (self.saver.take(), self.wheels_saver.take());
         let result = saver.and_then(Saver::finish).unwrap_or(Ok(()));
-        let wheels = wheels.and_then(Saver::finish).unwrap_or(Ok(()));
+        let stopped = self.wheels_stopped.take().map(Err);
+        let wheels = wheels.and_then(Saver::finish).or(stopped);
+        let wheels = wheels.unwrap_or(Ok(()));
         result.and(wheels.map_err(|e| std::io::Error::other(wheels_error(&e)).into()))
     }
 
@@ -442,17 +465,19 @@ impl App {
     /// Changes only the rows that differ.
     fn show_wheels(&self, window: &AppWindow, wheel: &SpinWheel) {
         let wheels = self.wheels.borrow();
-        let up_to_date = wheels.is_up_to_date(wheel);
+        let changed = wheels.is_changed(wheel);
         let open = wheel.saved_as().and_then(|name| wheels.find(name));
         let open = open.map(SavedWheel::name);
         let views = wheels
             .wheels()
             .iter()
-            .map(|saved| saved_wheel_view(saved, open == Some(saved.name()), up_to_date));
+            .map(|saved| saved_wheel_view(saved, open == Some(saved.name()), changed));
         show_in(&self.wheel_rows, views);
         window.set_wheel_name(wheel.saved_as().unwrap_or_default().into());
-        window.set_wheel_is_saved(up_to_date);
+        window.set_wheel_is_saved(wheels.is_up_to_date(wheel));
         window.set_can_discard(wheels.can_discard(wheel));
+        let saving = self.is_saving_wheels() && wheels.can_discard_once_stored(wheel);
+        window.set_wheel_is_being_saved(saving);
         window.set_can_restore(wheels.can_restore(wheel));
         show_choice(&self.after_win_menu, &AFTER_WIN, wheel.after_win());
         show_choice(&self.effect_menu, &EFFECTS, wheel.win_look().effect);
@@ -479,9 +504,9 @@ impl App {
         let mut wheels = self.wheels.borrow().clone();
         change(&mut wheels, &mut self.wheel.borrow_mut());
         self.wheels.replace(wheels);
+        self.save_wheels();
         self.refresh();
         self.note_change();
-        self.save_wheels();
     }
 
     fn style(self: &Rc<Self>, id: Option<u64>, style: Style) {
@@ -664,12 +689,12 @@ fn menu_title(action: &str, change: Option<Change>) -> SharedString {
     }
 }
 
-fn saved_wheel_view(saved: &SavedWheel, open: bool, up_to_date: bool) -> SavedWheelView {
+fn saved_wheel_view(saved: &SavedWheel, open: bool, changed: bool) -> SavedWheelView {
     let count = saved.items().len();
     let items = if count == 1 { "item" } else { "items" };
     let state = match open {
-        true if up_to_date => ", on the wheel",
-        true => ", on the wheel with changes",
+        true if changed => ", on the wheel with changes",
+        true => ", on the wheel",
         false => "",
     };
     SavedWheelView {
@@ -952,6 +977,7 @@ fn create(
         wheels_saver: RefCell::new(None),
         wheels_stored: Cell::new(Some(wheels_stored)),
         wheels_error: RefCell::default(),
+        wheels_stopped: RefCell::default(),
         window: window.as_weak(),
     });
     APP.set(Rc::downgrade(&app));
@@ -4061,13 +4087,28 @@ mod tests {
         settle();
     }
 
-    fn save_as(window: &AppWindow, name: &str) {
+    /// Lets the outcome of saving the list of wheels arrive.
+    fn wait_for_list(app: &App) {
+        for _ in 0..500 {
+            // No event loop here.
+            app.show_save_result();
+            if !app.is_saving_wheels() {
+                settle();
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("not saved");
+    }
+
+    fn save_as(window: &AppWindow, app: &App, name: &str) {
         settle();
         window.invoke_start_save_as();
         // The name in the box is selected.
         settle();
         press(window, name);
         press(window, Key::Return);
+        wait_for_list(app);
         assert!(dialog(window).is_empty(), "{name}");
     }
 
@@ -4095,7 +4136,7 @@ mod tests {
         assert_eq!(count_text(&window, "No saved wheels yet"), 1);
         assert_eq!(shown(&window), (String::new(), [0, 1]));
         assert_eq!(count_text(&window, "New wheel"), 1);
-        save_as(&window, "Lunch");
+        save_as(&window, &app, "Lunch");
         assert_eq!(count_text(&window, "No saved wheels yet"), 0);
         assert_eq!(shown(&window), ("Lunch".into(), [1, 0]));
         let row = |details: &str| [("Lunch".to_string(), details.to_string())];
@@ -4140,6 +4181,7 @@ mod tests {
         assert!(!is_enabled(&button(&window, "Save")));
         press(&window, "Lunch");
         push(&window, "Save");
+        wait_for_list(&app);
         assert_eq!(
             saved_wheels(&window),
             [("Lunch".into(), "8 items, on the wheel".into())]
@@ -4151,6 +4193,7 @@ mod tests {
         let changed = "8 items, on the wheel with changes";
         assert_eq!(saved_wheels(&window), [("Lunch".into(), changed.into())]);
         push(&window, "Save wheel");
+        wait_for_list(&app);
         assert!(dialog(&window).is_empty());
         assert_eq!(
             saved_wheels(&window),
@@ -4165,6 +4208,7 @@ mod tests {
         assert!(!window.get_wheel_is_saved());
         tab_to(&window, || window.get_name_focused());
         press_with(&window, &[Key::Control], "s");
+        wait_for_list(&app);
         assert!(dialog(&window).is_empty() && window.get_wheel_is_saved());
         assert_eq!(
             saved_wheels(&window),
@@ -4186,7 +4230,7 @@ mod tests {
         let (window, app) = open_with(dir.path());
         window.invoke_after_win_selected(1);
         window.invoke_show_wheels();
-        save_as(&window, "Lunch");
+        save_as(&window, &app, "Lunch");
         window.invoke_after_win_selected(2);
         window.invoke_remove_item(0);
         assert!(window.invoke_add_item("New".into()));
@@ -4235,6 +4279,7 @@ mod tests {
         assert!(dialog(&window).contains("Save wheel as"));
         press(&window, "Lunch");
         press(&window, Key::Return);
+        wait_for_list(&app);
         assert!(dialog(&window).is_empty());
         assert!(item_names(&app).is_empty() && window.get_wheel_name().is_empty());
         assert_eq!(window.get_page(), 0);
@@ -4255,7 +4300,7 @@ mod tests {
         settle();
         press_with(&window, &[Key::Control], "n");
         press(&window, Key::Escape);
-        save_as(&window, "One");
+        save_as(&window, &app, "One");
         assert_eq!(item_names(&app), ["a"]);
         assert_space_spins(&window, &app);
         // Not during a spin.
@@ -4272,7 +4317,7 @@ mod tests {
         window.invoke_spin_look_changed(9, 2, 4);
         window.invoke_after_win_selected(1);
         window.invoke_show_wheels();
-        save_as(&window, "Lunch");
+        save_as(&window, &app, "Lunch");
         window.invoke_win_look_changed(1, 5, 0, 4);
         window.invoke_spin_look_changed(5, 7, 8);
         window.invoke_after_win_selected(2);
@@ -4309,11 +4354,12 @@ mod tests {
         assert_eq!(window.get_spin_slowdown(), 4.0);
 
         // Saved under its name, then the other is loaded.
-        save_as(&window, "Dinner");
+        save_as(&window, &app, "Dinner");
         assert!(window.invoke_add_item("New".into()));
         settle();
         push(&window, "Load Lunch");
         push(&window, "Save");
+        wait_for_list(&app);
         assert_eq!(window.get_wheel_name(), "Lunch");
         assert_eq!(item_names(&app), SAMPLES);
         assert_eq!(
@@ -4327,7 +4373,7 @@ mod tests {
     fn a_text_being_typed_counts_as_a_change() {
         let dir = tempdir().unwrap();
         let (window, app) = open_with(dir.path());
-        save_as(&window, "Lunch");
+        save_as(&window, &app, "Lunch");
         window.invoke_start_edit(0);
         settle();
         window.set_edit_text("Typed".into());
@@ -4344,8 +4390,8 @@ mod tests {
     fn a_taken_name_replaces_the_saved_wheel() {
         let dir = tempdir().unwrap();
         let (window, app) = open_with(dir.path());
-        save_as(&window, "Lunch");
-        save_as(&window, "Dinner");
+        save_as(&window, &app, "Lunch");
+        save_as(&window, &app, "Dinner");
         assert!(window.invoke_add_item("New".into()));
         window.invoke_start_save_as();
         settle();
@@ -4370,7 +4416,7 @@ mod tests {
         let (window, app) = open_with(dir.path());
         window.invoke_show_wheels();
         for name in ["a", "b", "c"] {
-            save_as(&window, name);
+            save_as(&window, &app, name);
         }
         push(&window, "Delete b");
         assert!(dialog(&window).contains("Delete b?"));
@@ -4422,10 +4468,10 @@ mod tests {
         resize(&window, (680.0, 520.0));
         window.invoke_show_wheels();
         for name in &long_names() {
-            save_as(&window, name);
+            save_as(&window, &app, name);
         }
         for i in 0..12 {
-            save_as(&window, &format!("wheel {i}"));
+            save_as(&window, &app, &format!("wheel {i}"));
         }
         assert!(window.invoke_add_item("New".into()));
         settle();
@@ -4457,10 +4503,10 @@ mod tests {
     #[test]
     fn long_wheel_names_leave_room_for_the_page() {
         let dir = tempdir().unwrap();
-        let (window, _app) = open_with(dir.path());
+        let (window, app) = open_with(dir.path());
         resize(&window, (680.0, 520.0));
         for name in &long_names() {
-            save_as(&window, name);
+            save_as(&window, &app, name);
             assert!(window.invoke_add_item("New".into()));
             settle();
             let room = window.get_list_bottom() - window.get_list_top();
@@ -4474,11 +4520,11 @@ mod tests {
     #[test]
     fn deleting_at_the_end_of_the_list_leaves_no_gap() {
         let dir = tempdir().unwrap();
-        let (window, _app) = open_with(dir.path());
+        let (window, app) = open_with(dir.path());
         resize(&window, (680.0, 520.0));
         window.invoke_show_wheels();
         for i in 10..30 {
-            save_as(&window, &format!("w{i}"));
+            save_as(&window, &app, &format!("w{i}"));
         }
         let last = || {
             let name = saved_wheels(&window).pop().unwrap().0;
@@ -4562,8 +4608,8 @@ mod tests {
     fn the_menu_opens_saved_wheels() {
         let dir = tempdir().unwrap();
         let (window, app) = open_with(dir.path());
-        save_as(&window, "R&D");
-        save_as(&window, &"x".repeat(60));
+        save_as(&window, &app, "R&D");
+        save_as(&window, &app, &"x".repeat(60));
         let titles: Vec<String> = window
             .get_saved_wheels()
             .iter()
@@ -4657,7 +4703,7 @@ mod tests {
         let (window, app) = open_with(&folder);
         std::fs::write(&folder, "in the way").unwrap();
         window.invoke_show_wheels();
-        save_as(&window, "a");
+        save_as(&window, &app, "a");
         assert!(window.invoke_add_item("New".into()));
         let shown = |text: &str| window.get_save_error().contains(text);
         wait_for_save(&app, || {
@@ -4682,20 +4728,156 @@ mod tests {
             let (window, app) = open_with(dir.path());
             std::fs::write(dir.path().join("saved-wheels.json"), &other).unwrap();
             window.invoke_show_wheels();
-            save_as(&window, "mine");
             if closing {
+                window.invoke_save_wheel("mine".into());
                 let error = app.close().unwrap_err().to_string();
                 assert!(error.contains("list of saved wheels"), "{error}");
             } else {
-                wait_for_save(&app, || !window.get_notice().is_empty());
+                save_as(&window, &app, "mine");
+                assert!(window.get_notice().contains("list of saved wheels"));
                 assert!(window.get_notice().contains("Start the app again"));
                 assert!(window.get_save_error().is_empty() && !window.get_can_save_wheels());
-                app.close().unwrap();
+                // The notice may have been missed.
+                window.invoke_close_message();
+                let error = app.close().unwrap_err().to_string();
+                assert!(error.contains("list of saved wheels"), "{error}");
             }
             assert_eq!(wheels_file(dir.path()).unwrap(), other);
             let (window, _app) = open_with(dir.path());
             assert_eq!(saved_wheels(&window), [("other".into(), "1 item".into())]);
         }
+    }
+
+    #[test]
+    fn a_wheel_is_not_saved_in_a_list_that_appears() {
+        let dir = tempdir().unwrap();
+        let (a, first) = open_with(dir.path());
+        let (b, second) = open_with(dir.path());
+        save_as(&a, &first, "from A");
+        assert!(a.get_wheel_is_saved());
+
+        save_as(&b, &second, "from B");
+        assert!(b.get_notice().contains("list of saved wheels"));
+        assert!(!b.get_wheel_is_saved());
+        assert_eq!(count_text(&b, "Not saved"), 1);
+        press_with(&b, &[Key::Control], "n");
+        assert!(dialog(&b).contains("Save the changes to from B first?"));
+        assert!(!is_enabled(&button(&b, "Save")));
+        push(&b, "Cancel");
+        assert_eq!(item_names(&second), SAMPLES);
+        assert!(wheels_file(dir.path()).unwrap().contains("from A"));
+    }
+
+    #[test]
+    fn a_wheel_that_could_not_be_saved_is_not_lost() {
+        let dir = tempdir().unwrap();
+        let file = dir.path().join("saved-wheels.json");
+        let (window, app) = open_with(dir.path());
+        save_as(&window, &app, "Lunch");
+        assert!(window.get_wheel_is_saved());
+        // A folder with content cannot be replaced.
+        let old = wheels_file(dir.path()).unwrap();
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir_all(file.join("x")).unwrap();
+
+        assert!(window.invoke_add_item("New".into()));
+        save_as(&window, &app, "Precious");
+        assert!(!window.get_save_error().is_empty());
+        assert!(!window.get_wheel_is_saved());
+        window.invoke_start_load("Lunch".into());
+        settle();
+        assert!(dialog(&window).contains("Save the changes to Precious first?"));
+        push(&window, "Cancel");
+        assert_eq!(item_names(&app).len(), 9);
+
+        // Saved once the file can be replaced.
+        std::fs::remove_dir_all(&file).unwrap();
+        std::fs::write(&file, old).unwrap();
+        press_with(&window, &[Key::Control], "s");
+        wait_for_list(&app);
+        assert!(window.get_save_error().is_empty());
+        assert!(window.get_wheel_is_saved());
+        assert!(wheels_file(dir.path()).unwrap().contains("Precious"));
+        window.invoke_start_load("Lunch".into());
+        settle();
+        assert!(dialog(&window).is_empty());
+        assert_eq!(item_names(&app), SAMPLES);
+    }
+
+    #[test]
+    fn going_on_after_saving_waits_for_the_disk() {
+        let dir = tempdir().unwrap();
+        let file = dir.path().join("saved-wheels.json");
+        let (window, app) = open_with(dir.path());
+        save_as(&window, &app, "Lunch");
+        let load = || {
+            window.invoke_start_load("Lunch".into());
+            settle();
+        };
+        let change = |name: &str| {
+            assert!(window.invoke_add_item(name.into()));
+            settle();
+        };
+        save_as(&window, &app, "Dinner");
+        change("one");
+        load();
+        push(&window, "Save");
+        assert!(dialog(&window).is_empty());
+        assert_eq!(item_names(&app).len(), 9);
+        wait_for_list(&app);
+        assert!(dialog(&window).is_empty());
+        assert_eq!(window.get_wheel_name(), "Lunch");
+
+        // Saved by key just before.
+        window.invoke_start_load("Dinner".into());
+        change("two");
+        press_with(&window, &[Key::Control], "s");
+        load();
+        assert!(dialog(&window).is_empty());
+        assert_eq!(window.get_wheel_name(), "Dinner");
+        wait_for_list(&app);
+        assert_eq!(window.get_wheel_name(), "Lunch");
+        assert_eq!(item_names(&app), SAMPLES);
+
+        // A change made meanwhile is not lost, and a spin goes on.
+        for spins in [false, true] {
+            window.invoke_start_load("Dinner".into());
+            change("three");
+            press_with(&window, &[Key::Control], "s");
+            load();
+            if spins {
+                press(&window, " ");
+            } else {
+                change("four");
+            }
+            wait_for_list(&app);
+            assert_eq!(window.get_wheel_name(), "Dinner");
+            assert_eq!(dialog(&window).is_empty(), spins);
+            if spins {
+                finish_spin(&app);
+                app.act(|wheel, _| wheel.keep_winner());
+                assert!(dialog(&window).is_empty());
+            } else {
+                push(&window, "Don't save");
+                assert_eq!(window.get_wheel_name(), "Lunch");
+            }
+        }
+
+        // A failure asks again.
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir_all(file.join("x")).unwrap();
+        change("five");
+        let items = item_names(&app);
+        load();
+        push(&window, "Save");
+        wait_for_list(&app);
+        assert!(dialog(&window).contains("Save the changes to Dinner first?"));
+        assert!(dialog(&window).contains("could not be saved"));
+        assert_eq!(item_names(&app), items);
+        push(&window, "Don't save");
+        assert_eq!(item_names(&app), SAMPLES);
+        assert!(window.get_wheel_is_saved());
+        assert!(app.close().is_err());
     }
 
     #[test]

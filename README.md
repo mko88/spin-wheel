@@ -182,7 +182,8 @@ of saved wheels is empty instead of showing sample items.
 - A file from a newer version of the app is left as it is. The app then starts
   with the sample items and does not save.
 - If saving fails, a message over the wheel says so. The next change, or closing
-  the app, tries again.
+  the app, tries again. A wheel that could not be put in the list of saved wheels
+  stays **Not saved**, and the app asks before another one takes its place.
 - If no file was found at the start, for example because a network folder was
   offline, and there is one by the first save, the app keeps it, tells you and
   stops saving. Start the app again to use it.

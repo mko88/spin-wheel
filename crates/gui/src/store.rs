@@ -1,5 +1,6 @@
 //! The current wheel and the wheels saved for reuse on disk.
 
+use std::cell::Cell;
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, ErrorKind, Write};
@@ -355,11 +356,15 @@ impl fmt::Display for SaveError {
 
 /// Writes on its own thread, so that a slow disk does not hold up the window.
 pub struct Saver {
-    texts: Sender<String>,
-    results: Receiver<Result<(), SaveError>>,
+    texts: Sender<(u64, String)>,
+    results: Receiver<(u64, Result<(), SaveError>)>,
     thread: JoinHandle<()>,
+    /// The latest change to save, with an outcome, and on disk.
+    asked: Cell<u64>,
+    answered: Cell<u64>,
+    stored: Cell<u64>,
     #[cfg(test)]
-    requests: std::cell::Cell<u32>,
+    requests: Cell<u32>,
 }
 
 impl Saver {
@@ -372,11 +377,11 @@ impl Saver {
         mut current: Option<String>,
         done: impl Fn() + Send + 'static,
     ) -> io::Result<Self> {
-        let (texts, queue) = channel::<String>();
+        let (texts, queue) = channel::<(u64, String)>();
         let (sender, results) = channel();
         let work = move || {
-            while let Ok(text) = queue.recv() {
-                let text = queue.try_iter().last().unwrap_or(text);
+            while let Ok(first) = queue.recv() {
+                let (change, text) = queue.try_iter().last().unwrap_or(first);
                 let result = if current.as_ref() == Some(&text) {
                     Ok(())
                 } else {
@@ -391,7 +396,7 @@ impl Saver {
                     })
                 };
                 let stop = matches!(result, Err(SaveError::Appeared(_)));
-                let _ = sender.send(result);
+                let _ = sender.send((change, result));
                 done();
                 if stop {
                     break;
@@ -402,8 +407,11 @@ impl Saver {
             texts,
             results,
             thread: std::thread::Builder::new().spawn(work)?,
+            asked: Cell::default(),
+            answered: Cell::default(),
+            stored: Cell::default(),
             #[cfg(test)]
-            requests: std::cell::Cell::default(),
+            requests: Cell::default(),
         })
     }
 
@@ -412,15 +420,33 @@ impl Saver {
         self.requests.get()
     }
 
-    pub fn save(&self, text: String) {
+    /// `change` numbers the state that `text` is of, 0 if that does not matter.
+    pub fn save(&self, change: u64, text: String) {
         #[cfg(test)]
         self.requests.update(|n| n + 1);
-        let _ = self.texts.send(text);
+        self.asked.set(change);
+        let _ = self.texts.send((change, text));
     }
 
     /// Outcome of the latest save since the last call.
     pub fn result(&self) -> Option<Result<(), SaveError>> {
-        self.results.try_iter().last()
+        let seen = self.results.try_iter().inspect(|(change, result)| {
+            self.answered.set(*change);
+            if result.is_ok() {
+                self.stored.set(*change);
+            }
+        });
+        seen.last().map(|(_, result)| result)
+    }
+
+    /// The latest change on disk, as of the last [`result`](Self::result).
+    pub fn stored(&self) -> u64 {
+        self.stored.get()
+    }
+
+    /// Whether the latest change has no outcome yet.
+    pub fn is_busy(&self) -> bool {
+        self.asked != self.answered
     }
 
     /// Waits for the saves to end. Outcome of the last one, if not yet seen.
@@ -429,7 +455,7 @@ impl Saver {
         if self.thread.join().is_err() {
             return Some(Err(io::Error::other("saving stopped unexpectedly").into()));
         }
-        self.results.try_iter().last()
+        self.results.try_iter().last().map(|(_, result)| result)
     }
 }
 
@@ -687,17 +713,17 @@ mod tests {
         let path = dir.path().join(FILE);
         let saver = Saver::start(path.clone(), true, None, || {}).unwrap();
         // Lets the first save end before the file appears again.
-        saver.save("first".into());
+        saver.save(0, "first".into());
         assert!(saver.finish().unwrap().is_ok());
         assert_eq!(fs::read_to_string(&path).unwrap(), "first");
 
         let saver = Saver::start(path.clone(), true, None, || {}).unwrap();
-        saver.save("second".into());
-        let result = saver.results.recv().unwrap();
+        saver.save(0, "second".into());
+        let (_, result) = saver.results.recv().unwrap();
         assert!(matches!(result, Err(SaveError::Appeared(p)) if p == path));
         // Saving has stopped.
         fs::remove_file(&path).unwrap();
-        saver.save("third".into());
+        saver.save(0, "third".into());
         assert!(saver.finish().is_none());
         assert!(files(&dir).is_empty());
     }
@@ -708,8 +734,8 @@ mod tests {
         let path = dir.path().join("new").join(FILE);
         let saver = Saver::start(path.clone(), true, None, || {}).unwrap();
         for text in ["one", "two"] {
-            saver.save(text.into());
-            assert!(saver.results.recv().unwrap().is_ok());
+            saver.save(0, text.into());
+            assert!(saver.results.recv().unwrap().1.is_ok());
             assert_eq!(fs::read_to_string(&path).unwrap(), text);
         }
         assert!(saver.finish().is_none());
@@ -803,7 +829,7 @@ mod tests {
         // A folder with content cannot be replaced.
         fs::create_dir_all(path.join("x")).unwrap();
         let saver = Saver::start(path.clone(), false, None, || {}).unwrap();
-        saver.save("new".into());
+        saver.save(0, "new".into());
         let free = std::thread::spawn({
             let path = path.clone();
             move || {
@@ -847,17 +873,50 @@ mod tests {
     }
 
     #[test]
+    fn saver_tells_which_change_is_on_disk() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join(FILE);
+        let (sender, done) = channel();
+        let saver = Saver::start(path.clone(), false, None, move || {
+            let _ = sender.send(());
+        })
+        .unwrap();
+        assert!(!saver.is_busy() && saver.stored() == 0);
+        saver.save(1, "one".into());
+        assert!(saver.is_busy());
+        done.recv().unwrap();
+        assert!(saver.result().unwrap().is_ok());
+        assert!(!saver.is_busy() && saver.stored() == 1);
+        fs::remove_file(&path).unwrap();
+        fs::create_dir_all(path.join("x")).unwrap();
+        saver.save(2, "two".into());
+        done.recv().unwrap();
+        assert!(saver.result().unwrap().is_err());
+        assert!(!saver.is_busy() && saver.stored() == 1);
+        // Both outcomes are seen at once.
+        fs::remove_dir_all(&path).unwrap();
+        saver.save(3, "three".into());
+        done.recv().unwrap();
+        fs::remove_file(&path).unwrap();
+        fs::create_dir_all(path.join("x")).unwrap();
+        saver.save(4, "four".into());
+        done.recv().unwrap();
+        assert!(saver.result().unwrap().is_err());
+        assert!(!saver.is_busy() && saver.stored() == 3);
+    }
+
+    #[test]
     fn saver_skips_what_is_already_saved() {
         let dir = tempdir().unwrap();
         let path = dir.path().join(FILE);
         let start = || Saver::start(path.clone(), false, Some("a".into()), || {}).unwrap();
         let saver = start();
-        saver.save("a".into());
+        saver.save(0, "a".into());
         assert!(saver.finish().unwrap().is_ok());
         assert!(files(&dir).is_empty());
         let saver = start();
         for text in ["b", "a", "c"] {
-            saver.save(text.into());
+            saver.save(0, text.into());
         }
         assert!(saver.finish().unwrap().is_ok());
         assert_eq!(fs::read_to_string(&path).unwrap(), "c");

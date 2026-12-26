@@ -15,6 +15,8 @@ const UNNAMED: &str = "Wheel";
 pub struct SavedWheel {
     name: String,
     wheel: SpinWheel,
+    /// The change of the list that put it there.
+    change: u64,
 }
 
 impl SavedWheel {
@@ -40,10 +42,15 @@ impl SavedWheel {
 }
 
 /// The wheels saved for reuse, ordered by name. Names that differ only in
-/// case or spacing are the same.
+/// case or spacing are the same. A wheel put here counts as saved once the
+/// caller has stored the list.
 #[derive(Clone, Debug, Default)]
 pub struct SavedWheels {
     wheels: Vec<SavedWheel>,
+    /// Number of the latest change.
+    change: u64,
+    /// The latest change that is stored.
+    stored: u64,
 }
 
 #[derive(Clone, Debug)]
@@ -63,6 +70,20 @@ impl SavedWheels {
         self.place(&name).ok().map(|at| &self.wheels[at])
     }
 
+    /// Number of the latest change, for [`mark_stored`](Self::mark_stored).
+    pub fn change(&self) -> u64 {
+        self.change
+    }
+
+    /// The text of [`to_json`](Self::to_json) as of this change is stored.
+    pub fn mark_stored(&mut self, change: u64) {
+        self.stored = self.stored.max(change);
+    }
+
+    fn is_stored(&self, saved: &SavedWheel) -> bool {
+        saved.change <= self.stored
+    }
+
     /// For each wheel, whether [`SpinWheel::load`] would give the items and
     /// settings that `wheel` has, counting those removed after a win. Automatic
     /// colours may differ.
@@ -79,8 +100,12 @@ impl SavedWheels {
             return false;
         };
         let place = self.place(&name);
-        let wheel = wheel.fresh();
-        let saved = SavedWheel { name, wheel };
+        self.change += 1;
+        let saved = SavedWheel {
+            name,
+            wheel: wheel.fresh(),
+            change: self.change,
+        };
         match place {
             Ok(at) => self.wheels[at] = saved,
             Err(at) => self.wheels.insert(at, saved),
@@ -88,24 +113,38 @@ impl SavedWheels {
         true
     }
 
-    /// Whether the saved wheel that `wheel` is a copy of has all its changes.
+    /// Whether the saved wheel that `wheel` is a copy of has all its changes and
+    /// is stored.
     pub fn is_up_to_date(&self, wheel: &SpinWheel) -> bool {
         let saved = wheel.saved_as().and_then(|name| self.find(name));
-        saved.is_some_and(|saved| saved.is_like(&wheel.fresh()))
+        saved.is_some_and(|saved| self.is_stored(saved) && saved.is_like(&wheel.fresh()))
+    }
+
+    /// Whether `wheel` differs from the saved wheel that it is a copy of, stored
+    /// or not. Items removed after a win do not count.
+    pub fn is_changed(&self, wheel: &SpinWheel) -> bool {
+        let saved = wheel.saved_as().and_then(|name| self.find(name));
+        saved.is_some_and(|saved| !saved.is_like(&wheel.fresh()))
     }
 
     /// Whether loading the saved wheel that `wheel` is a copy of would change it.
     pub fn can_restore(&self, wheel: &SpinWheel) -> bool {
         let saved = wheel.saved_as().and_then(|name| self.find(name));
-        let changed = wheel.won_count() > 0 || !self.is_up_to_date(wheel);
+        let changed = wheel.won_count() > 0 || self.is_changed(wheel);
         saved.is_some() && wheel.can_edit() && changed
     }
 
-    /// Whether nothing is lost when `wheel` goes: it is empty or like a saved
+    /// Whether nothing is lost when `wheel` goes: it is empty or like a stored
     /// one.
     pub fn can_discard(&self, wheel: &SpinWheel) -> bool {
-        let empty = wheel.items.is_empty() && wheel.history.is_empty();
-        empty || self.matching(wheel).contains(&true)
+        let like = self.matching(wheel).into_iter().zip(&self.wheels);
+        wheel.is_blank() || like.into_iter().any(|(like, w)| like && self.is_stored(w))
+    }
+
+    /// Whether [`can_discard`](Self::can_discard) will hold once the list is
+    /// stored.
+    pub fn can_discard_once_stored(&self, wheel: &SpinWheel) -> bool {
+        wheel.is_blank() || self.matching(wheel).contains(&true)
     }
 
     /// Takes `wheel` for a copy of the saved wheel that it is like, if it is of
@@ -120,6 +159,7 @@ impl SavedWheels {
     /// False if there is none with this name.
     pub fn delete(&mut self, name: &str) -> bool {
         let place = clean_name(name).and_then(|name| self.place(&name).ok());
+        self.change += u64::from(place.is_some());
         place.map(|at| self.wheels.remove(at)).is_some()
     }
 
@@ -144,7 +184,7 @@ impl SavedWheels {
         format!("{:#}\n", json!({ "version": VERSION, "wheels": wheels }))
     }
 
-    /// Reads the text of [`to_json`](Self::to_json). Invalid parts do not
+    /// Reads the stored text of [`to_json`](Self::to_json). Invalid parts do not
     /// affect the others.
     pub fn from_json(text: &str) -> Result<LoadedWheels, LoadError> {
         let saved = parse(text, VERSION)?;
@@ -163,6 +203,7 @@ impl SavedWheels {
             repaired |= free != name;
             wheels.save(&free, &loaded.wheel);
         }
+        wheels.mark_stored(wheels.change());
         Ok(LoadedWheels { wheels, repaired })
     }
 
@@ -237,6 +278,11 @@ impl SpinWheel {
         self.ids = (first..self.next_id).collect();
         self.items = items;
         self.settle(None);
+    }
+
+    /// Without items, also to bring back.
+    fn is_blank(&self) -> bool {
+        self.items.is_empty() && self.history.is_empty()
     }
 
     /// The items and settings as before the first win, without history or
@@ -314,7 +360,12 @@ mod tests {
     fn saved(wheel: &SpinWheel) -> SavedWheels {
         let mut wheels = SavedWheels::default();
         assert!(wheels.save("x", wheel));
+        store(&mut wheels);
         wheels
+    }
+
+    fn store(wheels: &mut SavedWheels) {
+        wheels.mark_stored(wheels.change());
     }
 
     fn assert_same(a: &SpinWheel, b: &SpinWheel) {
@@ -488,6 +539,7 @@ mod tests {
         assert!(!w.save_as(&mut wheels, " ") && w.saved_as().is_none());
         assert!(w.save_as(&mut wheels, " my  wheel "));
         assert_eq!(w.saved_as(), Some("my wheel"));
+        store(&mut wheels);
         assert!(wheels.is_up_to_date(&w) && wheels.can_discard(&w));
         win(&mut w, T0, 1);
         assert!(wheels.is_up_to_date(&w));
@@ -502,6 +554,7 @@ mod tests {
         assert!(!wheels.to_json().contains("saved_as"));
 
         assert!(w.save_as(&mut wheels, "other"));
+        store(&mut wheels);
         assert!(wheels.is_up_to_date(&w));
         assert!(w.load(wheels.find("my wheel").unwrap()));
         assert_eq!(w.saved_as(), Some("my wheel"));
@@ -512,11 +565,46 @@ mod tests {
     }
 
     #[test]
+    fn a_wheel_is_saved_once_the_list_is_stored() {
+        let mut wheels = saved(&SpinWheel::with_names(["a"]));
+        let mut w = styled();
+        assert!(!wheels.can_discard_once_stored(&w));
+        assert!(w.save_as(&mut wheels, "new"));
+        let first = wheels.change();
+        assert!(!wheels.is_up_to_date(&w) && !wheels.can_discard(&w));
+        assert!(wheels.can_discard_once_stored(&w) && !wheels.is_changed(&w));
+        // The others are stored as before.
+        let mut other = SpinWheel::default();
+        assert!(other.load(wheels.find("x").unwrap()));
+        assert!(wheels.is_up_to_date(&other) && wheels.can_discard(&other));
+
+        // Only up to the change that was stored.
+        w.add_item("e").unwrap();
+        assert!(wheels.is_changed(&w) && !wheels.can_discard_once_stored(&w));
+        assert!(w.save_as(&mut wheels, "new"));
+        wheels.mark_stored(first);
+        assert!(!wheels.is_up_to_date(&w) && !wheels.can_discard(&w));
+        assert!(wheels.delete("x"));
+        assert!(!wheels.is_up_to_date(&other) && !wheels.can_discard(&other));
+        wheels.mark_stored(wheels.change());
+        wheels.mark_stored(first);
+        assert!(wheels.is_up_to_date(&w) && wheels.can_discard(&w));
+
+        // What was read is stored.
+        let back = SavedWheels::from_json(&wheels.to_json()).unwrap().wheels;
+        assert!(back.is_up_to_date(&w) && back.can_discard(&w));
+        // There is nothing to lose.
+        assert!(SavedWheels::default().can_discard(&SpinWheel::default()));
+    }
+
+    #[test]
     fn a_wheel_can_be_put_back_as_saved() {
         let mut wheels = SavedWheels::default();
         let mut w = styled();
         assert!(!wheels.can_restore(&w));
         assert!(w.save_as(&mut wheels, "x"));
+        assert!(!wheels.can_restore(&w));
+        store(&mut wheels);
         assert!(!wheels.can_restore(&w));
         // After a win.
         let now = win(&mut w, T0, 1);
