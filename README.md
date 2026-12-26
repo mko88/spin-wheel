@@ -168,7 +168,9 @@ nothing.
 The file is `%APPDATA%\spin-wheel\wheel.json`. To start over with the sample
 items, close the app and delete the file. A list that you empty yourself stays
 empty. The saved wheels are in `saved-wheels.json` in the same folder. Copy that
-file to use them on another computer.
+file to use them on another computer. If the copied list has a different wheel
+with the name of the one you have now, **Save** replaces it: use **Save this wheel
+as…** with another name first.
 
 The following goes for both files. Without a usable `saved-wheels.json` the list
 of saved wheels is empty instead of showing sample items.
