@@ -20,9 +20,9 @@ use slint::{
     VecModel,
 };
 use spin_wheel_core::{
-    AfterWin, Amount, Change, CloseDelay, Color, Effect, Font, Item, PALETTE, SavedWheel,
-    SavedWheels, ShownSlice, Slowdown, SpinLook, SpinSeconds, SpinSpeed, SpinState, SpinWheel,
-    Stage, TextSize, WheelView, WinEffect, WinLook, WinnerStatus, is_valid_name,
+    AfterWin, Amount, Change, CloseDelay, Color, Direction, Effect, Font, Item, PALETTE,
+    SavedWheel, SavedWheels, ShownSlice, Slowdown, SpinLook, SpinSeconds, SpinSpeed, SpinState,
+    SpinWheel, Stage, TextSize, WheelView, WinEffect, WinLook, WinnerStatus, is_valid_name,
 };
 
 use unicode_segmentation::UnicodeSegmentation;
@@ -434,6 +434,12 @@ impl App {
         } else {
             self.open_row(None);
         }
+        let can_move = |direction| {
+            let id = self.opened.get();
+            id.is_some_and(|id| wheel.can_move(id, direction))
+        };
+        window.set_can_move_up(can_move(Direction::Up));
+        window.set_can_move_down(can_move(Direction::Down));
         window.set_open_row(index.map_or(-1, |i| i as i32));
     }
 
@@ -442,7 +448,8 @@ impl App {
         self.opened_name.take();
     }
 
-    /// Changes only the rows that differ, so the others keep their focus.
+    /// Changes only the rows that differ, so the others keep their focus. When
+    /// items change places, the row in use stays and the others go around it.
     fn show_rows(&self, window: &AppWindow, wheel: &SpinWheel) {
         let mut ids = self.row_ids.borrow_mut();
         let focused = usize::try_from(window.get_focused_row()).ok();
@@ -453,8 +460,21 @@ impl App {
                 self.rows.remove(row);
             }
         }
+        let used = focused.or(self.opened.get());
         for (row, item) in wheel.items().iter().enumerate() {
             let (id, view) = (wheel.item_id(row).unwrap_or_default(), item_view(item));
+            while let Some(from) = ids.iter().skip(row + 1).position(|i| *i == id) {
+                let from = row + 1 + from;
+                let (from, to) = if used == Some(id) {
+                    (row, from)
+                } else {
+                    (from, row)
+                };
+                let id = ids.remove(from);
+                ids.insert(to, id);
+                let view = self.rows.remove(from);
+                self.rows.insert(to, view);
+            }
             if ids.get(row) != Some(&id) {
                 ids.insert(row, id);
                 self.rows.insert(row, view);
@@ -748,6 +768,7 @@ fn describe(change: Change) -> String {
         Change::Restore(item) => format!("restore {}", item.name),
         Change::Remove(item) => format!("remove {}", item.name),
         Change::Rename { to, .. } => format!("change text to {to}"),
+        Change::Move(item) => format!("move {}", item.name),
     }
 }
 
@@ -1093,6 +1114,13 @@ fn create(
     window.on_restore_text(move || {
         a.opened_name.take();
         a.refresh();
+    });
+    let a = app.clone();
+    window.on_move_item(move |up| {
+        if let Some(id) = a.opened.get() {
+            let direction = if up { Direction::Up } else { Direction::Down };
+            a.act(|wheel, _| wheel.move_item(id, direction));
+        }
     });
     let weak = window.as_weak();
     window.on_buttons_hidden(move || {
@@ -2270,6 +2298,206 @@ mod tests {
         assert_eq!(count_text(&window, "Bring back won ("), 0);
     }
 
+    fn alt(window: &AppWindow, key: Key) {
+        press_with(window, &[Key::Alt], &SharedString::from(key));
+        show_open_row();
+    }
+
+    fn assert_rows_match(window: &AppWindow, app: &App) {
+        let rows = app.rows.iter().map(|r| r.name.to_string());
+        assert_eq!(rows.collect::<Vec<_>>(), item_names(app));
+        let wheel = app.wheel.borrow();
+        let ids = (0..wheel.items().len()).filter_map(|i| wheel.item_id(i));
+        assert_eq!(*app.row_ids.borrow(), ids.collect::<Vec<_>>());
+        let open = app.opened.get().and_then(|id| wheel.item_index(id));
+        assert_eq!(window.get_open_row(), open.map_or(-1, |i| i as i32));
+    }
+
+    #[test]
+    fn move_buttons_are_disabled_at_the_ends_and_during_a_spin() {
+        let (window, app) = open();
+        let enabled = || ["Move up", "Move down"].map(|name| is_enabled(&button(&window, name)));
+        for (row, expected) in [(0, [false, true]), (3, [true, true]), (7, [true, false])] {
+            window.invoke_toggle_item(row);
+            show_open_row();
+            assert_eq!(enabled(), expected, "{row}");
+        }
+        assert_eq!(label_of(&button(&window, "Move up")), "Move up (Alt+Up)");
+        assert_eq!(
+            label_of(&button(&window, "Move down")),
+            "Move down (Alt+Down)"
+        );
+        push(&window, "Move up");
+        assert_eq!(enabled(), [true, true]);
+        push(&window, "Move down");
+        assert_eq!(item_names(&app), SAMPLES);
+        push(&window, "Move up");
+        assert_rows_match(&window, &app);
+
+        let names = item_names(&app);
+        app.act(|wheel, now| wheel.start_spin(now, 1));
+        settle();
+        assert_eq!(enabled(), [false, false]);
+        for key in [Key::UpArrow, Key::DownArrow] {
+            alt(&window, key);
+        }
+        assert_eq!(item_names(&app), names);
+    }
+
+    #[test]
+    fn move_keys_keep_the_text_being_typed_and_the_focus() {
+        for size in [(680.0, 520.0), (960.0, 680.0)] {
+            let (window, app) = open();
+            resize(&window, size);
+            window.invoke_start_edit(1);
+            show_open_row();
+            press(&window, "x");
+            press(&window, "z");
+            press(&window, Key::LeftArrow);
+            let mut order = SAMPLES.to_vec();
+            let steps = [Key::DownArrow; 7].into_iter().chain([Key::UpArrow; 8]);
+            let mut at = 1;
+            for key in steps {
+                let to = match key {
+                    Key::UpArrow => at.max(1) - 1,
+                    _ => (at + 1).min(7),
+                };
+                order.swap(at, to);
+                at = to;
+                alt(&window, key);
+                assert_eq!(item_names(&app), order);
+                assert_rows_match(&window, &app);
+                assert_eq!(window.get_open_row(), at as i32);
+                assert_eq!(window.get_focused_row(), at as i32);
+                assert!(window.get_edit_focused());
+                assert_eq!(window.get_edit_text(), "xz");
+                let boxes = all::<slint::private_unstable_api::re_exports::TextInput>(&window);
+                let place = boxes.iter().find(|(_, t)| t.as_pin_ref().text() == "xz");
+                let place = bounds(&place.unwrap().0);
+                assert!(
+                    place.top >= window.get_list_top() - 1.0
+                        && place.bottom <= window.get_list_bottom() + 1.0,
+                    "{size:?} {at} {place:?}"
+                );
+            }
+            // The cursor stays too.
+            press(&window, "y");
+            press(&window, Key::Return);
+            order[0] = "xyz";
+            assert_eq!(item_names(&app), order);
+        }
+    }
+
+    #[test]
+    fn move_buttons_work_with_the_keyboard_up_to_the_end() {
+        let (window, app) = open();
+        window.invoke_toggle_item(2);
+        show_open_row();
+        tab_to(&window, || window.get_panel_focused());
+        // Behind the text size.
+        for _ in 0..16 {
+            press(&window, Key::Tab);
+        }
+        press(&window, Key::Space);
+        assert_eq!(item_names(&app)[1], SAMPLES[2]);
+        assert!(window.get_panel_focused() && app.wheel.borrow().can_edit());
+        // Its button is disabled at the end. The keys go on.
+        press(&window, Key::Space);
+        assert_eq!(item_names(&app)[0], SAMPLES[2]);
+        alt(&window, Key::UpArrow);
+        assert_eq!(item_names(&app)[0], SAMPLES[2]);
+        alt(&window, Key::DownArrow);
+        assert_eq!(item_names(&app)[1], SAMPLES[2]);
+        assert_rows_match(&window, &app);
+    }
+
+    #[test]
+    fn move_keys_need_an_open_row_in_view() {
+        let (window, app) = open();
+        let both = || {
+            for key in [Key::UpArrow, Key::DownArrow, Key::DownArrow] {
+                alt(&window, key);
+            }
+        };
+        both();
+        window.invoke_toggle_item(2);
+        show_open_row();
+        for modifiers in [&[Key::Control, Key::Alt][..], &[Key::Shift, Key::Alt], &[]] {
+            press_with(&window, modifiers, &SharedString::from(Key::DownArrow));
+        }
+        window.set_page(2);
+        settle();
+        both();
+        window.set_page(0);
+        settle();
+        for show in [
+            AppWindow::invoke_start_save_as,
+            AppWindow::invoke_show_about,
+        ] {
+            show(&window);
+            settle();
+            both();
+            press(&window, Key::Escape);
+            assert!(dialog(&window).is_empty());
+        }
+        assert_eq!(item_names(&app), SAMPLES);
+        assert!(!app.wheel.borrow().can_undo());
+        alt(&window, Key::DownArrow);
+        assert_eq!(item_names(&app)[3], SAMPLES[2]);
+    }
+
+    #[test]
+    fn moves_are_undone_and_saved() {
+        let dir = tempdir().unwrap();
+        let (window, app) = open_with(dir.path());
+        save_as(&window, &app, "Lunch");
+        window.invoke_start_edit(0);
+        settle();
+        for _ in 0..3 {
+            alt(&window, Key::DownArrow);
+        }
+        assert!(!window.get_wheel_is_saved());
+        window.invoke_start_new();
+        settle();
+        assert!(dialog(&window).contains("Save the changes to Lunch"));
+        push(&window, "Cancel");
+        assert_eq!(window.get_undo_label(), format!("move {}", SAMPLES[0]));
+        push(&window, "Undo");
+        assert_eq!(item_names(&app), SAMPLES);
+        assert_rows_match(&window, &app);
+        assert!(window.get_wheel_is_saved() && !window.get_can_undo());
+        push(&window, "Redo");
+        assert_eq!(item_names(&app)[3], SAMPLES[0]);
+        assert_rows_match(&window, &app);
+        let names = item_names(&app);
+        app.close().unwrap();
+        let (window, app) = open_with(dir.path());
+        assert_eq!(item_names(&app), names);
+        assert!(!window.get_can_undo() && !window.get_wheel_is_saved());
+    }
+
+    #[test]
+    fn rows_follow_any_order() {
+        let (window, app) = open();
+        let mut random = fastrand::Rng::with_seed(7);
+        for step in 0..300 {
+            let count = item_names(&app).len();
+            match random.u8(..8) {
+                0 if count > 0 => window.invoke_toggle_item(random.usize(..count) as i32),
+                1 if count > 0 => window.invoke_remove_item(random.usize(..count) as i32),
+                2 => drop(app.act(|wheel, _| wheel.undo())),
+                3 => drop(app.act(|wheel, _| wheel.redo())),
+                4 if step % 4 == 0 => assert!(window.invoke_add_item("New".into())),
+                key => alt(
+                    &window,
+                    [Key::UpArrow, Key::DownArrow][usize::from(key % 2)],
+                ),
+            }
+            settle();
+            assert_rows_match(&window, &app);
+        }
+    }
+
     #[test]
     fn button_icons_differ_and_look_disabled() {
         let (window, _app) = open();
@@ -2290,6 +2518,12 @@ mod tests {
             let pixels = image.source().to_rgba8().unwrap();
             (pixels.as_bytes().to_vec(), image.colorize().color())
         };
+        window.invoke_toggle_item(0);
+        show_open_row();
+        let (up, down) = (icon("Move up"), icon("Move down"));
+        assert!(up.0 != down.0 && up.1 != down.1);
+        window.invoke_toggle_item(0);
+        settle();
         let icons = ["Undo", "Redo", "Fullscreen"].map(icon);
         assert!(icons[0].0 != icons[1].0 && icons[1].0 != icons[2].0 && icons[0].0 != icons[2].0);
         assert_ne!(icons[0].1.alpha(), 0);

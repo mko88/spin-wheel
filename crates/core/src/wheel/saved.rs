@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use serde_json::{Map, Value, json};
 
 use super::{AfterWin, Removal, SpinWheel, Step};
@@ -40,8 +42,8 @@ pub struct Loaded {
 
 impl SpinWheel {
     /// All that is saved, as JSON. A pending removal counts as done, an open
-    /// question as "keep". Changed names, redo, the result and the rotation are
-    /// left out. Equal text means that there is nothing new to save.
+    /// question as "keep". Changed names, moves, redo, the result and the
+    /// rotation are left out. Equal text means that there is nothing new to save.
     pub fn to_json(&self) -> String {
         let mut saved = self.to_value();
         saved["version"] = VERSION.into();
@@ -55,19 +57,15 @@ impl SpinWheel {
     pub(super) fn to_value(&self) -> Value {
         let mut wheel = self.clone();
         wheel.finish_removal();
-        let mut removed_ids: Vec<u64> = wheel.removals().map(|r| r.id).collect();
-        removed_ids.sort_unstable();
-        let place = |id: u64| {
-            let before = |ids: &[u64]| ids.partition_point(|i| *i < id);
-            before(&wheel.ids) + before(&removed_ids)
-        };
+        let order = wheel.order.iter().enumerate();
+        let places: HashMap<u64, usize> = order.map(|(place, id)| (*id, place)).collect();
         let items: Vec<Value> = wheel.items.iter().map(item_to_json).collect();
         let removed: Vec<Value> = wheel
             .removals()
             .map(|r| {
                 json!({
                     "item": item_to_json(&r.item),
-                    "place": place(r.id),
+                    "place": places.get(&r.id),
                     "after_win": r.after_win,
                 })
             })
@@ -194,6 +192,9 @@ impl SpinWheel {
         let mut removals = Vec::new();
         for (id, entry) in entries.into_iter().enumerate() {
             let id = id as u64;
+            if entry.item.is_some() {
+                wheel.order.push(id);
+            }
             match (entry.item, entry.removal) {
                 (None, _) => {}
                 (Some(item), None) => {
@@ -364,7 +365,7 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
-    use crate::{Change, EFFECT_DURATION, WinnerStatus};
+    use crate::{Change, Direction, EFFECT_DURATION, WinnerStatus};
 
     const T0: Duration = Duration::ZERO;
 
@@ -563,7 +564,11 @@ mod tests {
             let mut w = SpinWheel::with_names(["a", "b", "c", "d"]);
             let mut now = T0;
             for step in 0..60 {
-                match random.u8(..7) {
+                match random.u8(..9) {
+                    7 | 8 if !w.items().is_empty() => {
+                        let id = w.item_id(random.usize(..w.items().len())).unwrap();
+                        let _ = w.move_item(id, [Direction::Up, Direction::Down][step % 2]);
+                    }
                     0 | 1 => w.add_item(&format!("s{step}")).unwrap(),
                     2 if !w.items().is_empty() => {
                         w.remove_item(random.usize(..w.items().len())).unwrap();
@@ -584,6 +589,8 @@ mod tests {
                 live.finish_removal();
                 assert_eq!(back.items(), live.items());
                 assert_eq!(removals(&back), removals(&live));
+                // Moves are not saved.
+                live.history.retain(|s| !matches!(s, Step::Move { .. }));
                 while live.can_undo() {
                     live.undo();
                     back.undo();
@@ -932,6 +939,7 @@ mod tests {
                 })
                 .collect();
             w.next_id = count + 2;
+            w.order = (0..w.next_id).collect();
             let started = std::time::Instant::now();
             let text = w.to_json();
             assert_eq!(load(&text).to_json(), text);

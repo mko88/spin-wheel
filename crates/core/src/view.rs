@@ -75,7 +75,7 @@ impl Share {
 }
 
 /// What to draw for a [`SpinWheel`]: slices move to their new places when
-/// items come or go.
+/// items come or go. When items change places, the picture changes at once.
 ///
 /// Call [`sync`](Self::sync) after every change of the wheel. The wheel itself
 /// is always up to date; only the picture lags behind.
@@ -127,6 +127,15 @@ impl WheelView {
             return;
         }
 
+        // Slices that change places would cross and leave gaps.
+        let old = self.shares.iter().map(|s| s.id);
+        let old = old.filter(|id| targets.iter().any(|t| t.0 == *id));
+        let new = targets.iter().map(|t| t.0);
+        if !old.eq(new.filter(|id| self.shares.iter().any(|s| s.id == *id))) {
+            *self = Self::new(wheel, now);
+            return;
+        }
+
         let t = self.progress(now);
         let shown: Vec<(u64, Span)> = self
             .shares
@@ -136,7 +145,8 @@ impl WheelView {
             .collect();
         let mut ids: Vec<u64> = shown.iter().map(|(id, _)| *id).collect();
         ids.extend(targets.iter().map(|(id, _, _)| *id));
-        ids.sort_unstable();
+        // Those of a wheel that was replaced come first.
+        ids.sort_by_cached_key(|id| wheel.place(*id));
         ids.dedup();
 
         let old = std::mem::take(&mut self.shares);
@@ -264,7 +274,7 @@ mod tests {
     use super::*;
     use crate::EFFECT_DURATION;
     use crate::color::{Color, PALETTE};
-    use crate::wheel::{AfterWin, SpinState};
+    use crate::wheel::{AfterWin, Change, Direction, SpinState};
 
     const T0: Duration = Duration::from_secs(9);
     const MS: Duration = Duration::from_millis(1);
@@ -381,6 +391,35 @@ mod tests {
             now += RESIZE_DURATION;
             assert_at_rest(&view, &w, now);
         }
+    }
+
+    #[test]
+    fn items_change_places_at_once() {
+        let mut w = SpinWheel::with_names(["a", "b", "c", "d"]);
+        let mut view = WheelView::new(&w, T0);
+        assert!(w.move_item(2, Direction::Up));
+        view.sync(&w, T0);
+        assert_at_rest(&view, &w, T0);
+        assert!(w.undo().is_some());
+        view.sync(&w, T0);
+        assert_at_rest(&view, &w, T0);
+        // Also while others move, and next to a slice that is leaving.
+        w.remove_item(1).unwrap();
+        view.sync(&w, T0);
+        let now = T0 + MS * 100;
+        assert!(view.is_moving(now) && w.move_item(2, Direction::Up));
+        view.sync(&w, now);
+        assert_at_rest(&view, &w, now);
+        // One that comes back finds its new neighbours.
+        assert!(w.undo().is_some());
+        view.sync(&w, now);
+        assert!(w.undo().is_some());
+        view.sync(&w, now);
+        assert!(view.is_moving(now));
+        for ms in 0..=400 {
+            assert_covers_the_circle(&view, now + MS * ms);
+        }
+        assert_at_rest(&view, &w, now + RESIZE_DURATION);
     }
 
     #[test]
@@ -531,7 +570,19 @@ mod tests {
                 let before = view.slices(now).len();
                 let (angle, slices) = (view.angle(&w, now), view.clone());
                 let slices = slices.slices(now);
-                match random.u8(..10) {
+                let is_move = |c: Option<Change>| matches!(c, Some(Change::Move(_)));
+                let choice = random.u8(..10);
+                let moves = match choice {
+                    4 => is_move(w.undo_change()),
+                    5 => is_move(w.redo_change()),
+                    9 => true,
+                    _ => false,
+                };
+                match choice {
+                    9 => {
+                        let id = w.item_id(random.usize(..w.items().len())).unwrap();
+                        let _ = w.move_item(id, [Direction::Up, Direction::Down][step % 2]);
+                    }
                     0 | 1 => w.add_item("x").unwrap(),
                     2 | 3 if w.items().len() > 2 => {
                         w.remove_item(random.usize(..w.items().len())).unwrap();
@@ -553,6 +604,14 @@ mod tests {
                     _ => {}
                 }
                 view.sync(&w, now);
+                if moves {
+                    // At rest, unless nothing changed place.
+                    assert_covers_the_circle(&view, now);
+                    if !view.is_moving(now) {
+                        assert_at_rest(&view, &w, now);
+                    }
+                    continue;
+                }
                 // Nothing jumps. The pointer stays on its item, or goes to the
                 // next one without turning back.
                 assert!(turned(view.angle(&w, now), angle) < 1e-6);

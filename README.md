@@ -62,12 +62,14 @@ the app shows an error message and closes.
   automatic removal waits until it has closed.
 - **Undo**, **Redo** and **Bring back won** are below the list of items and in the
   **Edit** menu.
-- **Undo**: takes back the last removal or changed text, or cancels a removal
-  that is about to happen. A removed item comes back with its colour, font
-  and text size.
+- **Undo**: takes back the last removal, changed text or move, or cancels a
+  removal that is about to happen. A removed item comes back with its colour,
+  font and text size, at its old place in the list, even when others have moved.
+  Moving the same item several times in a row counts as one step.
   Point at the button to see what it will do. Press it again for earlier steps.
 - **Redo**: does again what undo took back. Point at the button to see what it
-  will do. Removing, adding, changing or bringing back an item clears it.
+  will do. Removing, adding, changing, moving or bringing back an item
+  clears it.
   If the winner is about to be removed, redoing a removal removes it at once.
 - **Bring back won**: brings back all items removed after a win; the button shows
   how many. Items removed with **×** stay removed, and added items stay.
@@ -98,6 +100,9 @@ the app shows an error message and closes.
 - **Add an item**: type a name in the box above the list, then press Enter or
   **Add**.
 - **Remove an item**: press **×** next to it.
+- **Change the order**: click an item to open its row and press the arrow up or
+  down next to **Place**, or press Alt+Up or Alt+Down. The wheel follows the
+  list. Not while it spins.
 - **Change an item**: click its row. It opens and shows everything about the
   item; one row is open at a time. Changes show on the wheel at once.
   - **Text**: Enter saves, Esc cancels, and leaving the box saves too, but
@@ -139,6 +144,7 @@ the app shows an error message and closes.
 | Z, Y | Undo, redo in fullscreen |
 | K, R | Keep or remove the winner, when asked |
 | F2 | Change the text of the item whose row has the focus |
+| Alt+Up, Alt+Down | Move the item whose row is open |
 | F11 | Enter or leave fullscreen |
 | Ctrl+N | Start a new wheel |
 | Ctrl+S | Save the wheel; when asked about unsaved changes, save and go on |
@@ -159,8 +165,8 @@ Changes are saved by themselves within two seconds, and when the app closes:
 
 Saved wheels are written at once when you save, replace or delete one.
 
-Not saved: what **Redo** would do, undoing a changed text (the new text itself
-is saved), the shown result and the position of the
+Not saved: what **Redo** would do, undoing a changed text or a move (the new
+text and order are saved), the shown result and the position of the
 wheel. Closing the app while an item is about to be removed removes it. Closing
 it with an open question keeps the item, and closing it during a spin changes
 nothing.

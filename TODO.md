@@ -7,8 +7,8 @@
 - Each removal stays in the file until it is undone or reset
 - When Windows shuts down or signs out, changes of the last two seconds can be
   lost: the app does not handle the end of the session
-- Items: reorder, disable, bulk paste
-- Undo a changed text after a restart
+- Items: disable, bulk paste
+- Undo a changed text or a move after a restart
 - Weight editing
 - Animate the list row when an item is removed
 - Sound

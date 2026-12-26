@@ -64,8 +64,11 @@ The UI must be replaceable without rewriting logic.
 - Core must compile for `wasm32-unknown-unknown`; `-Full` checks it.
 - The list model is changed row by row (`show_rows`), never replaced: the open
   row keeps its focus, cursor and slider drag. The open row follows the item id.
-- Undo and redo share one history of removals and changed names (`Step`,
+- Undo and redo share one history of removals, changed names and moves (`Step`,
   `Undone`). Only removals are saved.
+- Ids say nothing about places. `SpinWheel::order` has the ids of all items in
+  list order, removed ones included. A move exchanges two items on the wheel in
+  it; all others keep their places, so a removed item returns to its old one.
 - `crates/gui/src/text.rs` fits texts into boxes and slices with widths measured
   by a hidden Slint text. Measure only from `refresh`, never in a binding: it
   sets properties. Labels are fitted for the slice at rest and only scaled while

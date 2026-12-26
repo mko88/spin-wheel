@@ -371,6 +371,7 @@ component ShortcutsDialog inherits PopupWindow {
                 { keys: "Z, Y", text: "Undo, redo in fullscreen" },
                 { keys: "F2", text: "Change the text of the item whose row has the focus" },
                 { keys: "Enter, Esc", text: "Save or cancel the changed text" },
+                { keys: "Alt+Up, Alt+Down", text: "Move the item whose row is open" },
             ]: ShortcutRow {
                 keys: row.keys;
                 text: row.text;
@@ -721,11 +722,13 @@ component ItemPanel {
     in property <int> least-text-size;
     in property <int> most-text-size;
     in property <int> text-size-step;
+    in property <bool> can-move-up;
+    in property <bool> can-move-down;
     in-out property <float> text-size;
     in-out property <string> edit-text;
     in-out property <bool> wants-text;
     // Of any control.
-    out property <bool> has-focus: text.has-focus || root.focused-swatch >= 0 || more-colors.has-focus || defaults.has-focus || font.has-focus || size.slider-focused;
+    out property <bool> has-focus: text.has-focus || up.has-focus || down.has-focus || root.focused-swatch >= 0 || more-colors.has-focus || defaults.has-focus || font.has-focus || size.slider-focused;
     out property <bool> text-focused: text.has-focus;
     private property <int> focused-swatch: -1;
     callback focus-changed(bool, bool);
@@ -733,6 +736,8 @@ component ItemPanel {
     callback reveal(length, length);
     callback save-text();
     callback leave-text();
+    // True for up.
+    callback move(bool);
     callback swatch-clicked(int);
     callback choose-color();
     callback choose-font();
@@ -870,9 +875,37 @@ component ItemPanel {
                 root.text-size-changed(root.text-size);
             }
         }
-        // Keeps its room, so that nothing moves during a slider drag.
-        HorizontalLayout {
-            alignment: end;
+        PanelRow {
+            label: "Place";
+            up := IconButton {
+                icon: @image-url("icons/up.svg");
+                enabled: root.can-move-up;
+                tip: "Move up (Alt+Up)";
+                changed has-focus => {
+                    if self.has-focus {
+                        root.reveal(self.absolute-position.y, self.height);
+                    }
+                }
+                clicked => {
+                    root.move(true);
+                }
+            }
+            down := IconButton {
+                icon: @image-url("icons/down.svg");
+                enabled: root.can-move-down;
+                tip: "Move down (Alt+Down)";
+                changed has-focus => {
+                    if self.has-focus {
+                        root.reveal(self.absolute-position.y, self.height);
+                    }
+                }
+                clicked => {
+                    root.move(false);
+                }
+            }
+            Rectangle {
+                horizontal-stretch: 1;
+            }
             defaults := FlatButton {
                 text: "Use defaults";
                 visible: root.styled;
@@ -1097,6 +1130,8 @@ export component AppWindow inherits Window {
     // About the item of the open row.
     in-out property <string> edit-text;
     in property <bool> open-styled;
+    in property <bool> can-move-up;
+    in property <bool> can-move-down;
     in property <string> open-font;
     // Percent, always a whole step.
     in-out property <float> text-size;
@@ -1149,6 +1184,8 @@ export component AppWindow inherits Window {
     callback resized();
     // The buttons under the mouse go away.
     callback buttons-hidden();
+    // The item of the open row, true for up.
+    callback move-item(bool);
     callback swatch-clicked(int);
     callback choose-color();
     callback choose-font();
@@ -1196,7 +1233,7 @@ export component AppWindow inherits Window {
     // Any control of the open row's panel.
     out property <bool> panel-focused;
     private property <bool> wants-text;
-    // Steps left to scroll the row just opened into view. The list only knows
+    // Steps left to scroll the row just opened or moved into view. The list only knows
     // the places of its rows after each layout.
     private property <int> opening;
     private property <bool> asking: root.big-result && !root.big-preview && root.result == ResultKind.asking;
@@ -1275,6 +1312,14 @@ export component AppWindow inherits Window {
             root.open-item(index);
         }
         root.wants-text = true;
+    }
+
+    // A text being typed goes on.
+    function start-move(up: bool) {
+        if up ? root.can-move-up : root.can-move-down {
+            root.move-item(up);
+            root.opening = 6;
+        }
     }
 
     public function commit-text() {
@@ -1820,6 +1865,14 @@ export component AppWindow inherits Window {
     }
 
     scope := FocusScope {
+        // Before a text box takes the key.
+        capture-key-pressed(event) => {
+            if event.modifiers.alt && !event.modifiers.control && !event.modifiers.shift && !event.modifiers.meta && root.open-row >= 0 && root.page == 0 && !root.full-screen && !root.dialog-open && (event.text == Key.UpArrow || event.text == Key.DownArrow) {
+                root.start-move(event.text == Key.UpArrow);
+                return accept;
+            }
+            return reject;
+        }
         key-pressed(event) => {
             if event.text == Key.Space {
                 if !event.repeat {
@@ -2122,6 +2175,11 @@ export component AppWindow inherits Window {
                                             least-text-size: root.least-text-size;
                                             most-text-size: root.most-text-size;
                                             text-size-step: root.text-size-step;
+                                            can-move-up: root.can-move-up;
+                                            can-move-down: root.can-move-down;
+                                            move(up) => {
+                                                root.start-move(up);
+                                            }
                                             text-size <=> root.text-size;
                                             edit-text <=> root.edit-text;
                                             wants-text <=> root.wants-text;

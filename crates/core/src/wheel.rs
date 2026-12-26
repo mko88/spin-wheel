@@ -1,9 +1,11 @@
 mod library;
+mod moves;
 mod saved;
 
 use std::time::Duration;
 
 pub use library::{LoadedWheels, SavedWheel, SavedWheels};
+pub use moves::Direction;
 pub use saved::{LoadError, Loaded};
 
 use crate::celebration::{BigResult, Celebration, Preview, WinLook};
@@ -93,6 +95,11 @@ enum Step {
         id: u64,
         name: String,
     },
+    /// Changed places with each of these in turn.
+    Move {
+        id: u64,
+        past: Vec<u64>,
+    },
 }
 
 /// What redo does again.
@@ -107,6 +114,11 @@ enum Undone {
         id: u64,
         name: String,
     },
+    /// As [`Step::Move`].
+    Move {
+        id: u64,
+        past: Vec<u64>,
+    },
 }
 
 /// What [`SpinWheel::undo`] or [`SpinWheel::redo`] would do.
@@ -119,6 +131,8 @@ pub enum Change<'a> {
         from: &'a str,
         to: &'a str,
     },
+    /// Put the item where it was before or after its moves.
+    Move(&'a Item),
 }
 
 /// The wheel: its items, rotation, current spin and removed items.
@@ -147,9 +161,12 @@ pub enum Change<'a> {
 #[derive(Clone, Debug)]
 pub struct SpinWheel {
     items: Vec<Item>,
-    /// Parallel to `items`, ascending. Gives a restored item its place.
+    /// Parallel to `items`.
     ids: Vec<u64>,
     next_id: u64,
+    /// Ids of the items on the wheel and of the removed ones in `history`. Gives
+    /// a restored item its place.
+    order: Vec<u64>,
     /// Oldest first.
     history: Vec<Step>,
     /// Steps taken back by undo, oldest undo first.
@@ -181,6 +198,7 @@ impl SpinWheel {
             items,
             ids: (0..next_id).collect(),
             next_id,
+            order: (0..next_id).collect(),
             history: Vec::new(),
             undone: Vec::new(),
             after_win: AfterWin::default(),
@@ -235,6 +253,7 @@ impl SpinWheel {
         let color = next_color(&self.colors(), &neighbours);
         self.items.push(Item::new(name, color));
         self.ids.push(self.next_id);
+        self.order.push(self.next_id);
         self.next_id += 1;
         self.separate_colors();
         self.clear_result();
@@ -283,7 +302,7 @@ impl SpinWheel {
 
     /// `None` while the item is not on the wheel.
     pub fn item_index(&self, id: u64) -> Option<usize> {
-        self.ids.binary_search(&id).ok()
+        self.ids.iter().position(|i| *i == id)
     }
 
     /// Changes the name; the rest and the result stay. False during a spin, for
@@ -303,7 +322,7 @@ impl SpinWheel {
     fn removals(&self) -> impl Iterator<Item = &Removal> {
         self.history.iter().filter_map(|step| match step {
             Step::Removal(removal) => Some(removal),
-            Step::Rename { .. } => None,
+            Step::Rename { .. } | Step::Move { .. } => None,
         })
     }
 
@@ -434,6 +453,7 @@ impl SpinWheel {
         match self.history.last()? {
             Step::Removal(removal) => Some(Change::Restore(&removal.item)),
             Step::Rename { id, name } => self.renaming(*id, name),
+            Step::Move { id, .. } => self.moving(*id),
         }
     }
 
@@ -442,12 +462,16 @@ impl SpinWheel {
         Some(Change::Rename { from, to })
     }
 
+    fn moving(&self, id: u64) -> Option<Change<'_>> {
+        self.item_index(id).map(|i| Change::Move(&self.items[i]))
+    }
+
     pub fn can_undo(&self) -> bool {
         self.can_edit() && self.undo_change().is_some()
     }
 
-    /// Cancels a pending removal, otherwise takes back the last removal or
-    /// changed name. A removed item returns to its place. Returns the item.
+    /// Cancels a pending removal, otherwise takes back the last removal,
+    /// changed name or moves of one item. A removed item returns to its place. Returns the item.
     pub fn undo(&mut self) -> Option<Item> {
         if !self.can_undo() {
             return None;
@@ -465,6 +489,10 @@ impl SpinWheel {
             Step::Rename { id, name } => {
                 let name = self.swap_name(id, name)?;
                 self.undone.push(Undone::Rename { id, name });
+                id
+            }
+            Step::Move { id, past } => {
+                self.undo_move(id, past);
                 id
             }
             Step::Removal(removal) => {
@@ -498,6 +526,7 @@ impl SpinWheel {
                 Some(Change::Remove(&self.items[index]))
             }
             Undone::Rename { id, name } => self.renaming(*id, name),
+            Undone::Move { id, .. } => self.moving(*id),
         }
     }
 
@@ -506,8 +535,8 @@ impl SpinWheel {
     }
 
     /// Does again what the last undo took back. Returns the item. Before a
-    /// removal, a pending one of another item happens first. A new removal or
-    /// name, an added item and a reset leave nothing to redo.
+    /// removal, a pending one of another item happens first. A new removal, name
+    /// or move, an added item and a reset leave nothing to redo.
     pub fn redo(&mut self) -> Option<Item> {
         if !self.can_redo() {
             return None;
@@ -517,6 +546,10 @@ impl SpinWheel {
             Undone::Rename { id, name } => {
                 let name = self.swap_name(id, name)?;
                 self.history.push(Step::Rename { id, name });
+                return self.item_index(id).map(|i| self.items[i].clone());
+            }
+            Undone::Move { id, past } => {
+                self.redo_move(id, past);
                 return self.item_index(id).map(|i| self.items[i].clone());
             }
         };
@@ -624,7 +657,7 @@ impl SpinWheel {
         let slice = match wanted {
             None => first,
             Some(wanted) => {
-                let next = slices.partition_point(|s| id(s) < wanted);
+                let next = self.count_before(slices.iter().map(id), wanted);
                 let before = next.checked_sub(1).map_or(last, |i| &slices[i]);
                 let after = slices.get(next).unwrap_or(first);
                 if id(after) == wanted || after.sweep < before.sweep - SWEEP_ROUNDING {
@@ -698,7 +731,7 @@ impl SpinWheel {
     /// unless only the item's colour is automatic.
     fn restore(&mut self, removal: Removal) {
         let Removal { id, item, .. } = removal;
-        let index = self.ids.partition_point(|i| *i < id);
+        let index = self.count_before(self.ids.iter().copied(), id);
         self.ids.insert(index, id);
         self.items.insert(index, item);
         self.recolor_around(index);

@@ -278,6 +278,7 @@ impl SpinWheel {
         let first = self.next_id;
         self.next_id += items.len() as u64;
         self.ids = (first..self.next_id).collect();
+        self.order.clone_from(&self.ids);
         self.items = items;
         self.settle(None);
     }
@@ -309,8 +310,8 @@ mod tests {
 
     use super::*;
     use crate::{
-        AfterWin, Amount, CloseDelay, EFFECT_DURATION, Font, RESIZE_DURATION, Slowdown, SpinLook,
-        SpinSeconds, SpinSpeed, SpinState, TextSize, WheelView, WinEffect, WinLook,
+        AfterWin, Amount, CloseDelay, Direction, EFFECT_DURATION, Font, RESIZE_DURATION, Slowdown,
+        SpinLook, SpinSeconds, SpinSpeed, SpinState, TextSize, WheelView, WinEffect, WinLook,
     };
 
     const T0: Duration = Duration::ZERO;
@@ -515,7 +516,8 @@ mod tests {
 
         let id = |i: usize| used.item_id(i).unwrap();
         let ids = [id(0), id(1)];
-        let changes: [&dyn Fn(&mut SpinWheel); 7] = [
+        let changes: [&dyn Fn(&mut SpinWheel); 8] = [
+            &|w| assert!(w.move_item(ids[0], Direction::Down)),
             &|w| w.add_item("e").unwrap(),
             &|w| drop(w.remove_item(0)),
             &|w| assert!(w.rename_item(ids[0], "z")),
