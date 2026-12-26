@@ -147,10 +147,11 @@ impl SavedWheels {
         wheel.is_blank() || self.matching(wheel).contains(&true)
     }
 
-    /// Takes `wheel` for a copy of the saved wheel that it is like, if it is of
-    /// none.
+    /// Takes `wheel` for a copy of the saved wheel that it is like, unless it has
+    /// a name, was started as a new one or has no items.
     pub fn recognize(&self, wheel: &mut SpinWheel) {
-        if wheel.saved_as.is_none() {
+        let empty = wheel.fresh().items.is_empty();
+        if wheel.saved_as.is_none() && !wheel.started_new && !empty {
             let like = self.matching(wheel).iter().position(|m| *m);
             wheel.saved_as = like.map(|at| self.wheels[at].name.clone());
         }
@@ -242,6 +243,7 @@ impl SpinWheel {
         if done {
             self.replace_items(Vec::new());
             self.saved_as = None;
+            self.started_new = true;
         }
         done
     }
@@ -639,6 +641,50 @@ mod tests {
         other.saved_as = Some("y".into());
         wheels.recognize(&mut other);
         assert_eq!(other.saved_as(), Some("y"));
+    }
+
+    #[test]
+    fn a_new_wheel_stays_without_a_name() {
+        let restart = |wheels: &SavedWheels, w: &SpinWheel| {
+            let loaded = SpinWheel::from_json(&w.to_json()).unwrap();
+            assert!(!loaded.repaired);
+            let mut back = loaded.wheel;
+            assert_eq!(back.to_json(), w.to_json());
+            wheels.recognize(&mut back);
+            back
+        };
+        let mut wheels = saved(&SpinWheel::with_names(["a"]));
+        assert!(wheels.save("empty", &SpinWheel::default()));
+        store(&mut wheels);
+        // Not started with "New wheel".
+        assert!(restart(&wheels, &SpinWheel::default()).saved_as().is_none());
+
+        let mut w = SpinWheel::with_names(["b"]);
+        assert!(w.start_new());
+        for _ in 0..2 {
+            w = restart(&wheels, &w);
+            assert!(w.saved_as().is_none());
+        }
+        // Like a saved one only by chance.
+        w.add_item("a").unwrap();
+        for _ in 0..2 {
+            w = restart(&wheels, &w);
+            assert!(w.saved_as().is_none() && wheels.can_discard(&w));
+        }
+        // It can get a name.
+        assert!(w.save_as(&mut wheels, "mine"));
+        assert_eq!(restart(&wheels, &w).saved_as(), Some("mine"));
+        assert!(w.start_new() && w.load(wheels.find("x").unwrap()));
+        assert_eq!(restart(&wheels, &w).saved_as(), Some("x"));
+    }
+
+    #[test]
+    fn a_wheel_of_the_first_release_is_recognized() {
+        let text = include_str!("../../fixtures/wheel-v0.0.1.json");
+        let mut w = SpinWheel::from_json(text).unwrap().wheel;
+        let wheels = saved(&w);
+        wheels.recognize(&mut w);
+        assert_eq!(w.saved_as(), Some("x"));
     }
 
     #[test]

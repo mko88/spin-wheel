@@ -45,8 +45,8 @@ impl SpinWheel {
     pub fn to_json(&self) -> String {
         let mut saved = self.to_value();
         saved["version"] = VERSION.into();
-        if let Some(name) = self.saved_as() {
-            saved["saved_as"] = name.into();
+        if self.saved_as.is_some() || self.started_new {
+            saved["saved_as"] = self.saved_as().into();
         }
         format!("{saved:#}\n")
     }
@@ -95,6 +95,7 @@ impl SpinWheel {
         let saved = parse(text, VERSION)?;
         let mut loaded = Self::from_value(&saved)?;
         loaded.wheel.saved_as = saved["saved_as"].as_str().and_then(clean_name);
+        loaded.wheel.started_new = saved.get("saved_as").is_some_and(Value::is_null);
         Ok(loaded)
     }
 

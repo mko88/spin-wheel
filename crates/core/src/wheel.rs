@@ -164,6 +164,8 @@ pub struct SpinWheel {
     preview: Option<Celebration>,
     /// Name of the saved wheel that this one is a copy of.
     saved_as: Option<String>,
+    /// Started empty, so it is a copy of none until it gets a name.
+    started_new: bool,
 }
 
 impl Default for SpinWheel {
@@ -189,6 +191,7 @@ impl SpinWheel {
             celebration: None,
             preview: None,
             saved_as: None,
+            started_new: false,
         };
         wheel.settle(None);
         wheel
