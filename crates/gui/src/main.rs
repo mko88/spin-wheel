@@ -4611,6 +4611,44 @@ mod tests {
     }
 
     #[test]
+    fn long_wheel_names_leave_the_dialog_buttons_in_the_window() {
+        let dir = tempdir().unwrap();
+        let (window, app) = open_with(dir.path());
+        resize(&window, (680.0, 520.0));
+        let name = "W".repeat(600);
+        save_as(&window, &app, &name);
+        assert!(window.invoke_add_item("New".into()));
+        settle();
+        let dialogs: [(&str, &dyn Fn()); 4] = [
+            ("Don't save", &|| window.invoke_start_new()),
+            ("Save wheel as", &|| window.invoke_start_save_as()),
+            ("Reset", &|| window.invoke_start_restore()),
+            ("Delete", &|| {
+                window.invoke_start_delete(name.as_str().into())
+            }),
+        ];
+        for (title, show) in dialogs {
+            show();
+            settle();
+            assert!(dialog(&window).contains(title));
+            let inner = WindowInner::from_pub(window.window());
+            let PopupWindowLocation::ChildWindow(at) = inner.active_popups()[0].location else {
+                panic!("own window");
+            };
+            let place = bounds(&button(&window, "Cancel"));
+            let bottom = at.y + place.bottom;
+            assert!(bottom <= 520.0, "{title} {bottom}");
+            // The whole name is there to scroll to. Here it is in the text box.
+            if title != "Save wheel as" {
+                let shown = dialog(&window).matches('W').count();
+                assert!(shown >= 600, "{title} {shown}");
+            }
+            push(&window, "Cancel");
+        }
+        assert_space_spins(&window, &app);
+    }
+
+    #[test]
     fn deleting_at_the_end_of_the_list_leaves_no_gap() {
         let dir = tempdir().unwrap();
         let (window, app) = open_with(dir.path());
