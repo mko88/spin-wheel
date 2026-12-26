@@ -1239,7 +1239,7 @@ export component AppWindow inherits Window {
     private property <bool> asking: root.big-result && !root.big-preview && root.result == ResultKind.asking;
     private property <bool> typing: root.name-focused || root.edit-focused;
     // The menu, with its shortcuts, would act behind it.
-    private property <bool> dialog-open: save-as.is-open || unsaved.is-open || restore-dialog.is-open || delete-dialog.is-open || about.is-open || licences.is-open || shortcuts.is-open;
+    out property <bool> dialog-open: save-as.is-open || unsaved.is-open || restore-dialog.is-open || delete-dialog.is-open || about.is-open || licences.is-open || shortcuts.is-open;
     // Items, wheels, settings.
     in-out property <int> page <=> tabs.current-index;
     // For the menu.
@@ -1389,6 +1389,11 @@ export component AppWindow inherits Window {
 
     public function show-about() {
         about.show();
+    }
+
+    // Public, or it is inlined into the closed About dialog, and is-open stays true.
+    public function open-licences() {
+        licences.show();
     }
 
     public function show-save-error(error: string) {
@@ -1828,7 +1833,7 @@ export component AppWindow inherits Window {
         y: 40px;
         version: root.version;
         show-licences => {
-            licences.show();
+            root.open-licences();
         }
     }
 

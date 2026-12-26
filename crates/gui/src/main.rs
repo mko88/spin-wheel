@@ -5298,6 +5298,58 @@ mod tests {
     }
 
     #[test]
+    fn menu_keys_work_after_a_dialog_opened_from_another() {
+        type Step = fn(&AppWindow);
+        let dialogs: [(&str, Step); 2] = [
+            ("Close", |w| {
+                w.invoke_show_about();
+                settle();
+                push(w, "Licences");
+            }),
+            ("Save wheel as", |w| {
+                w.invoke_start_new();
+                settle();
+                push(w, "Save");
+            }),
+        ];
+        let routes: [Step; 3] = [
+            |w| press(w, Key::Escape),
+            |w| {
+                let close = dialog(w).lines().any(|t| t == "Close");
+                push(w, if close { "Close" } else { "Cancel" });
+            },
+            |w| click(w, 4.0, 400.0),
+        ];
+        for (title, show) in dialogs {
+            for (i, close) in routes.iter().enumerate() {
+                let dir = tempdir().unwrap();
+                let (window, app) = open_with(dir.path());
+                assert!(window.invoke_add_item("New".into()));
+                settle();
+                show(&window);
+                let shown = dialog(&window);
+                assert!(shown.contains(title) && !shown.contains("Version"));
+                assert!(window.get_dialog_open());
+                close(&window);
+                // This one stays open after a click outside.
+                if title == "Save wheel as" && !dialog(&window).is_empty() {
+                    press(&window, Key::Escape);
+                }
+                assert!(dialog(&window).is_empty());
+                assert!(!window.get_dialog_open(), "{title} {i}");
+                press_with(&window, &[Key::Control], "2");
+                assert_eq!(window.get_page(), 1, "{title} {i}");
+                press_with(&window, &[Key::Control], "1");
+                window.invoke_toggle_item(0);
+                show_open_row();
+                let names = item_names(&app);
+                alt(&window, Key::DownArrow);
+                assert_eq!(item_names(&app)[1], names[0]);
+            }
+        }
+    }
+
+    #[test]
     fn keys_work_after_the_focused_message_closes() {
         for by_save in [false, true] {
             let dir = tempdir().unwrap();
