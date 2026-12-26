@@ -502,6 +502,60 @@ mod tests {
     }
 
     #[test]
+    fn a_file_of_the_first_release_opens() {
+        let text = include_str!("../../fixtures/wheel-v0.0.1.json");
+        let w = load(text);
+        assert_eq!(names(&w), ["Banana", "Käse & Brot", "Fig"]);
+        assert_eq!(w.items()[0].color, Color::rgb(0x123456));
+        assert!(w.items()[0].color_chosen && !w.items()[1].color_chosen);
+        let font = Font {
+            family: "Arial".into(),
+            weight: 700,
+            italic: true,
+        };
+        assert_eq!(w.items()[1].font, Some(font));
+        assert_eq!(w.items()[2].text_size, TextSize::MAX);
+        assert_eq!(w.after_win(), AfterWin::Remove);
+        let look = WinLook {
+            effect: WinEffect::Lightning,
+            amount: Amount::new(8).unwrap(),
+            closes_by_itself: true,
+            closes_after: CloseDelay::new(3).unwrap(),
+        };
+        assert_eq!(w.win_look(), look);
+        let look = SpinLook {
+            seconds: SpinSeconds::new(9).unwrap(),
+            speed: SpinSpeed::new(2).unwrap(),
+            slowdown: Slowdown::new(4).unwrap(),
+        };
+        assert_eq!(w.spin_look(), look);
+        assert!(w.saved_as().is_none());
+        assert_eq!(w.to_json(), text);
+
+        let mut undone = w.clone();
+        for name in ["Apple", "Elderberry", "Cherry"] {
+            assert_eq!(undone.undo().unwrap().name, name);
+        }
+        assert!(!undone.can_undo());
+        let all = [
+            "Apple",
+            "Banana",
+            "Cherry",
+            "Käse & Brot",
+            "Elderberry",
+            "Fig",
+        ];
+        assert_eq!(names(&undone), all);
+
+        let mut reset = w;
+        assert_eq!(reset.won_count(), 2);
+        assert!(reset.reset());
+        let all = ["Apple", "Banana", "Käse & Brot", "Elderberry", "Fig"];
+        assert_eq!(names(&reset), all);
+        assert_eq!(reset.undo().unwrap().name, "Cherry");
+    }
+
+    #[test]
     fn random_histories_survive() {
         for seed in 0..200 {
             let mut random = fastrand::Rng::with_seed(seed);
